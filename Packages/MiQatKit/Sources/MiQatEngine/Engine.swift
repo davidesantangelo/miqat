@@ -82,6 +82,8 @@ public actor Engine {
     var prekeyTask: Task<SignedPrekey?, Never>?
     var pendingAcks: [IdentityKey: [UUID]] = [:]
     private var connecting: Set<IdentityKey> = []
+    /// When each live channel was registered, to tell a simultaneous open from a reconnect.
+    private var channelSince: [IdentityKey: ContinuousClock.Instant] = [:]
     /// Incoming handshakes in progress, capped so a flood of silent connections can't pile up.
     private var handshakes = 0
     static let maxHandshakes = 32
@@ -492,8 +494,18 @@ public actor Engine {
 
     private func register(_ channel: SecureChannel) async {
         let id = channel.remoteIdentity
-        if let old = channels[id], old !== channel { old.close() }
+        if let old = channels[id], old !== channel {
+            // Both Macs dialed each other at the same moment: both sides keep the same channel,
+            // the one opened by the smaller device key. Otherwise the new channel replaces the old.
+            let fresh = channelSince[id].map { ContinuousClock.now - $0 < .seconds(5) } ?? false
+            if fresh, old.remoteDeviceKey == channel.remoteDeviceKey, prefers(old, over: channel) {
+                channel.close()
+                return
+            }
+            old.close()
+        }
         channels[id] = channel
+        channelSince[id] = .now
         retryDelay[id] = nil
         emit(.presenceChanged(id, online: true))
         await sendAddress(over: channel)
@@ -509,6 +521,13 @@ public actor Engine {
             await flushPending(to: id)
             await resumeDownloads(from: id)
         }
+    }
+
+    private func prefers(_ a: SecureChannel, over b: SecureChannel) -> Bool {
+        guard let mine = account?.device.agreementKey.publicKey.rawRepresentation else { return false }
+        let openerA = a.isInitiator ? mine : a.remoteDeviceKey
+        let openerB = b.isInitiator ? mine : b.remoteDeviceKey
+        return openerA.lexicographicallyPrecedes(openerB)
     }
 
     private func receiveLoop(_ channel: SecureChannel) async {
