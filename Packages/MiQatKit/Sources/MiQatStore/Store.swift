@@ -23,6 +23,14 @@ public protocol MessageStore: Sendable {
     /// Outbox items still delivering a group message.
     func outboxCount(forMessage message: UUID) async throws -> Int
 
+    /// Envelopes I hold for offline contacts of my contacts, as a postino.
+    func holdRelay(_ envelope: Data, id: UUID, recipient: IdentityKey, expires: Date) async throws
+    /// Held envelopes for someone, after dropping the expired ones.
+    func heldRelays(for recipient: IdentityKey, now: Date) async throws -> [Data]
+    func removeRelays(ids: [UUID]) async throws
+    /// Bytes held for others.
+    func relayUsage() async throws -> Int
+
     /// Messages whose file is not complete on this Mac yet.
     func pendingAttachments() async throws -> [Message]
 
@@ -121,6 +129,21 @@ public actor InMemoryStore: MessageStore {
 
     public func syncCursor(for device: Data) -> UInt64 { cursors[device] ?? 0 }
 
+    private var relays: [UUID: (recipient: IdentityKey, envelope: Data, expires: Date)] = [:]
+
+    public func holdRelay(_ envelope: Data, id: UUID, recipient: IdentityKey, expires: Date) {
+        if relays[id] == nil { relays[id] = (recipient, envelope, expires) }
+    }
+
+    public func heldRelays(for recipient: IdentityKey, now: Date) -> [Data] {
+        relays = relays.filter { $0.value.expires > now }
+        return relays.values.filter { $0.recipient == recipient }.map(\.envelope)
+    }
+
+    public func removeRelays(ids: [UUID]) { for id in ids { relays[id] = nil } }
+
+    public func relayUsage() -> Int { relays.values.reduce(0) { $0 + $1.envelope.count } }
+
     public func pendingAttachments() -> [Message] {
         storedMessages.values.filter { !$0.isDeleted && $0.attachment.map { !$0.isComplete } ?? false }
     }
@@ -155,7 +178,9 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func pendingMessages(to contact: IdentityKey) -> [Message] {
-        messages(with: contact).filter { $0.direction == .outgoing && $0.status == .pending && !$0.isDeleted }
+        messages(with: contact).filter {
+            $0.direction == .outgoing && ($0.status == .pending || $0.status == .viaRelay) && !$0.isDeleted
+        }
     }
 
     public func markAllRead(with contact: IdentityKey) -> [UUID] {

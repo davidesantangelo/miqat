@@ -38,6 +38,10 @@ enum WireFrame: Codable, Sendable {
     case fileRequest(file: UUID, offset: UInt64, length: UInt64)
     case fileChunk(file: UUID, offset: UInt64, data: Data)
     case fileUnavailable(file: UUID)
+    /// Postino: whether I hold envelopes for my contacts, a deposit, and a delivery.
+    case postino(available: Bool)
+    case relayDeposit(op: UUID, envelope: SealedEnvelope)
+    case relayDelivery(op: UUID, envelopes: [SealedEnvelope])
 }
 
 enum SyncItem: Codable, Sendable {
@@ -66,6 +70,13 @@ public actor Engine {
     var channels: [IdentityKey: SecureChannel] = [:]
     var groupStates: [UUID: GroupState] = [:]
     var syncHintTask: Task<Void, Never>?
+    /// Postino state: whether I hold envelopes for others, who does, and what is in flight.
+    var actsAsPostino = false
+    var postini: Set<IdentityKey> = []
+    var deposited: Set<UUID> = []
+    var depositOps: [UUID: UUID] = [:]
+    var deliveryOps: [UUID: UUID] = [:]
+    var pendingAcks: [IdentityKey: [UUID]] = [:]
     private var connecting: Set<IdentityKey> = []
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
@@ -373,8 +384,9 @@ public actor Engine {
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
     private func scheduleRetry(for id: IdentityKey) async {
         let pending = (try? await store.pendingMessages(to: id)) ?? []
-        let outbox = pending.isEmpty ? ((try? await store.outbox(for: id)) ?? []) : []
+        let outbox = (try? await store.outbox(for: id)) ?? []
         guard !pending.isEmpty || !outbox.isEmpty else { return }
+        await deposit(pending, outbox, for: id)
         let delay = retryDelay[id] ?? .seconds(1)
         retryDelay[id] = min(delay * 2, Self.maxRetryDelay)
         Task {
@@ -446,6 +458,9 @@ public actor Engine {
             await requestSync(over: channel)
         } else {
             await tellDevices(over: channel, about: id)
+            try? await channel.send(Self.encode(.postino(available: actsAsPostino)))
+            await deliverHeld(to: id, over: channel)
+            await flushAcks(to: id, over: channel)
             await flushPending(to: id)
             await resumeDownloads(from: id)
         }
@@ -467,8 +482,11 @@ public actor Engine {
         }
     }
 
-    private func handle(_ data: Data, from contact: IdentityKey, channel: SecureChannel) async {
+    /// Handles a frame from a live channel, or (with no channel) one opened from a postino envelope.
+    func handle(_ data: Data, from contact: IdentityKey, channel: SecureChannel?) async {
         guard let frame = try? JSONDecoder.wire.decode(WireFrame.self, from: data) else { return }
+        // Frames opened from an envelope get their acks through the outbox instead of the channel.
+        guard channel != nil || frame.canTravelByPostino else { return }
         switch frame {
         case .message(let wire):
             clock.observe(wire.lamport)
@@ -482,7 +500,7 @@ public actor Engine {
                 emit(.messageReceived(message))
                 await startDownload(of: message, from: contact)
             }
-            try? await channel.send(Self.encode(.ack([wire.id])))
+            await acknowledge([wire.id], to: contact, over: channel)
 
         case .ack(let ids):
             let acked = Set(ids)
@@ -490,9 +508,12 @@ public actor Engine {
                 .filter { acked.contains($0.id) }.compactMap(\.message))
             try? await store.removeOutbox(ids: ids)
             await markDeliveredIfComplete(groupMessages)
+            await relayAcknowledged(ids)
+            await deliveryAcknowledged(ids)
             for id in ids {
                 guard var message = try? await store.message(id: id),
-                      message.contact == contact, message.direction == .outgoing, message.status == .pending
+                      message.contact == contact, message.direction == .outgoing,
+                      message.status.rank < Message.Status.delivered.rank
                 else { continue }
                 message.status = .delivered
                 try? await store.save(message)
@@ -505,14 +526,14 @@ public actor Engine {
                 message.status = .read
                 try? await store.save(message)
             }
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
 
         case .reaction(let op, let messageID, let emoji, let added):
             if var message = try? await store.message(id: messageID), mayReact(contact, to: message) {
                 message.setReaction(emoji, from: contact, added: added)
                 try? await store.save(message)
             }
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
 
         case .edit(let op, let messageID, let text, let editedAt):
             // Only the author can edit: the message must have come from this contact.
@@ -522,7 +543,7 @@ public actor Engine {
                 message.editedAt = editedAt
                 try? await store.save(message)
             }
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
 
         case .delete(let op, let messageID):
             if var message = try? await store.message(id: messageID),
@@ -539,16 +560,16 @@ public actor Engine {
                 message.linkPreview = nil
                 try? await store.save(message)
             }
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
         case .address(let record):
             await apply(record, from: contact)
             return
         case .groupChain(let op, let chain):
             await receiveGroupChain(chain, from: contact)
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
             return
         case .fileRequest(let file, let offset, let length):
-            await serveFile(file, offset: offset, length: length, over: channel)
+            if let channel { await serveFile(file, offset: offset, length: length, over: channel) }
             return
         case .fileChunk(let file, let offset, let data):
             await receiveChunk(of: file, offset: offset, data: data, from: contact)
@@ -556,25 +577,39 @@ public actor Engine {
         case .fileUnavailable(let file):
             downloads[file] = nil
             return
+        case .postino(let available):
+            if available {
+                postini.insert(contact)
+                await depositForUnreachable()
+            } else {
+                postini.remove(contact)
+            }
+            return
+        case .relayDeposit(let op, let envelope):
+            if let channel { await holdForContact(envelope, from: contact, op: op, over: channel) }
+            return
+        case .relayDelivery(let op, let envelopes):
+            if let channel { await openDelivered(envelopes, op: op, from: contact, over: channel) }
+            return
         case .devices(let keys, let endpoints):
             await rememberSiblings(keys, endpoints: endpoints)
             return
         case .syncRequest(let after):
             guard contact == account?.identity.publicKey else { return }
-            await answerSync(after: after, over: channel)
+            if let channel { await answerSync(after: after, over: channel) }
             return
         case .syncBatch(let items, let upTo, let more):
             guard contact == account?.identity.publicKey else { return }
-            await applySync(items, upTo: upTo, more: more, from: channel)
+            if let channel { await applySync(items, upTo: upTo, more: more, from: channel) }
             return
         case .syncHint:
             guard contact == account?.identity.publicKey else { return }
-            await requestSync(over: channel)
+            if let channel { await requestSync(over: channel) }
             return
         case .groupMessage(let op, let group, let wire):
             // Unknown group or sender: no ack, so the sender keeps it and retries after the chain arrives.
             guard await receiveGroupMessage(wire, in: group, from: contact) else { return }
-            try? await channel.send(Self.encode(.ack([op])))
+            await acknowledge([op], to: contact, over: channel)
             return
         }
         emit(.messagesChanged(contact))
