@@ -122,6 +122,16 @@ public final class SQLiteStore: MessageStore, Sendable {
                 CREATE INDEX relay_recipient ON relay(recipient);
                 """)
         }
+        migrator.registerMigration("v8-prekeys") { db in
+            try db.execute(sql: """
+                ALTER TABLE contact ADD COLUMN prekeys TEXT NOT NULL DEFAULT '[]';
+                CREATE TABLE prekey (
+                    publicKey BLOB PRIMARY KEY NOT NULL,
+                    privateKey BLOB NOT NULL,
+                    created DOUBLE NOT NULL
+                );
+                """)
+        }
         return migrator
     }
 
@@ -155,11 +165,12 @@ public final class SQLiteStore: MessageStore, Sendable {
             let merged = existing?.merged(with: contact) ?? contact
             try db.execute(sql: """
                 INSERT OR REPLACE INTO contact
-                    (id, displayName, endpoints, deviceKeys, isVerified, addressSequence, isGroupOnly)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, displayName, endpoints, deviceKeys, isVerified, addressSequence, isGroupOnly, prekeys)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [merged.id.rawValue, merged.displayName, try Self.json(merged.endpoints),
                                  try Self.json(merged.deviceKeys), merged.isVerified,
-                                 Int64(bitPattern: merged.addressSequence), merged.isGroupOnly])
+                                 Int64(bitPattern: merged.addressSequence), merged.isGroupOnly,
+                                 try Self.json(merged.prekeys)])
             try Self.log(.contact, StoreChange.key(merged.id), in: db)
         }
     }
@@ -173,7 +184,8 @@ public final class SQLiteStore: MessageStore, Sendable {
             deviceKeys: try decode([Data].self, row["deviceKeys"]),
             isVerified: row["isVerified"],
             addressSequence: UInt64(bitPattern: sequence),
-            isGroupOnly: row["isGroupOnly"]
+            isGroupOnly: row["isGroupOnly"],
+            prekeys: try decode([SignedPrekey].self, row["prekeys"])
         )
     }
 
@@ -415,6 +427,32 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.read { db in
             try Row.fetchAll(db, sql: "SELECT * FROM message WHERE attachmentPending = 1 AND isDeleted = 0")
                 .map(Self.message)
+        }
+    }
+
+    // MARK: Prekeys
+
+    public func myPrekeys() async throws -> [(publicKey: Data, privateKey: Data, created: Date)] {
+        try await queue.read { db -> [(publicKey: Data, privateKey: Data, created: Date)] in
+            try Row.fetchAll(db, sql: "SELECT * FROM prekey ORDER BY created DESC").map { row in
+                let created: Double = row["created"]
+                let publicKey: Data = row["publicKey"]
+                let privateKey: Data = row["privateKey"]
+                return (publicKey: publicKey, privateKey: privateKey, created: Date(timeIntervalSince1970: created))
+            }
+        }
+    }
+
+    public func saveMyPrekey(publicKey: Data, privateKey: Data, created: Date) async throws {
+        try await queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO prekey (publicKey, privateKey, created) VALUES (?, ?, ?)",
+                           arguments: [publicKey, privateKey, created.timeIntervalSince1970])
+        }
+    }
+
+    public func deleteMyPrekeys(olderThan date: Date) async throws {
+        try await queue.write { db in
+            try db.execute(sql: "DELETE FROM prekey WHERE created < ?", arguments: [date.timeIntervalSince1970])
         }
     }
 

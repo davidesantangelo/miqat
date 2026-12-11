@@ -42,6 +42,8 @@ enum WireFrame: Codable, Sendable {
     case postino(available: Bool)
     case relayDeposit(op: UUID, envelope: SealedEnvelope)
     case relayDelivery(op: UUID, envelopes: [SealedEnvelope])
+    /// My device's current prekey, for envelopes left with a postino.
+    case prekey(SignedPrekey)
 }
 
 enum SyncItem: Codable, Sendable {
@@ -76,8 +78,15 @@ public actor Engine {
     var deposited: Set<UUID> = []
     var depositOps: [UUID: UUID] = [:]
     var deliveryOps: [UUID: UUID] = [:]
+    /// The prekey being made, so that channels opening at once share one new prekey.
+    var prekeyTask: Task<SignedPrekey?, Never>?
     var pendingAcks: [IdentityKey: [UUID]] = [:]
     private var connecting: Set<IdentityKey> = []
+    /// When each live channel was registered, to tell a simultaneous open from a reconnect.
+    private var channelSince: [IdentityKey: ContinuousClock.Instant] = [:]
+    /// Incoming handshakes in progress, capped so a flood of silent connections can't pile up.
+    private var handshakes = 0
+    static let maxHandshakes = 32
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
     static let maxRetryDelay: Duration = .seconds(60)
@@ -359,26 +368,80 @@ public actor Engine {
         if let endpoint = nearby[id] {
             targets.append { FramedConnection(endpoint: endpoint) }
         }
-        for endpoint in contact.endpoints {
+        for endpoint in contact.endpoints.prefix(8) {
             targets.append { FramedConnection(host: endpoint.host, port: endpoint.port) }
         }
+        // Every address is tried at once and the first to answer gets the handshake, so a dead
+        // address doesn't hold up a live one. Only one handshake runs: two finished handshakes
+        // would leave the other Mac holding the channel this one throws away.
+        let keys = Array(contact.deviceKeys.prefix(4))
+        if let channel = await dial(targets, keys: keys, expecting: id, account: account) {
+            await register(channel)
+            return
+        }
+        await scheduleRetry(for: id)
+    }
 
-        for makeConnection in targets {
-            for deviceKey in contact.deviceKeys {
-                let connection = makeConnection()
+    /// Finds the first address that accepts a TCP connection, then runs the handshake there with
+    /// each device key. Other addresses are tried one by one only if that fails.
+    private func dial(_ targets: [() -> FramedConnection], keys: [Data], expecting id: IdentityKey,
+                      account: LocalAccount) async -> SecureChannel? {
+        let probes = targets.map { $0() }
+        guard let first = await Self.firstReady(probes) else { return nil }
+        let order = [first] + targets.indices.filter { $0 != first }
+        for (n, index) in order.enumerated() {
+            for (k, deviceKey) in keys.enumerated() {
+                let connection: FramedConnection
+                if n == 0 && k == 0 {
+                    connection = probes[index]
+                } else {
+                    connection = targets[index]()
+                    do { try await connection.start(timeout: .seconds(5)) } catch { connection.cancel(); continue }
+                }
                 do {
-                    try await connection.start(timeout: .seconds(5))
-                    let channel = try await SecureChannel.initiate(over: connection, account: account,
-                                                                   remoteDeviceKey: deviceKey)
+                    let channel = try await Self.withDeadline(on: connection) {
+                        try await SecureChannel.initiate(over: connection, account: account,
+                                                         remoteDeviceKey: deviceKey)
+                    }
                     guard channel.remoteIdentity == id else { channel.close(); continue }
-                    await register(channel)
-                    return
+                    return channel
                 } catch {
                     connection.cancel()
                 }
             }
         }
-        await scheduleRetry(for: id)
+        return nil
+    }
+
+    /// Starts every connection and returns the index of the first one ready; the rest are closed.
+    static func firstReady(_ connections: [FramedConnection]) async -> Int? {
+        guard !connections.isEmpty else { return nil }
+        let race = ReadyRace(count: connections.count)
+        return await withCheckedContinuation { continuation in
+            race.start(continuation)
+            for (index, connection) in connections.enumerated() {
+                Task {
+                    do {
+                        try await connection.start(timeout: .seconds(5))
+                        if !race.won(index) { connection.cancel() }
+                    } catch {
+                        connection.cancel()
+                        race.failed()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Closes the connection if the handshake hasn't finished in time, so a silent peer can't hold it open.
+    static func withDeadline<T: Sendable>(on connection: FramedConnection, seconds: Int = 10,
+                                          _ body: @Sendable () async throws -> T) async throws -> T {
+        let timer = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            connection.cancel()
+        }
+        defer { timer.cancel() }
+        return try await body()
     }
 
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
@@ -396,10 +459,14 @@ public actor Engine {
     }
 
     func accept(_ connection: FramedConnection) async {
-        guard let account else { connection.cancel(); return }
+        guard let account, handshakes < Self.maxHandshakes else { connection.cancel(); return }
+        handshakes += 1
+        defer { handshakes -= 1 }
         do {
             try await connection.start()
-            let channel = try await SecureChannel.accept(over: connection, account: account)
+            let channel = try await Self.withDeadline(on: connection) {
+                try await SecureChannel.accept(over: connection, account: account)
+            }
             let id = channel.remoteIdentity
             // My own identity on another device is a sibling Mac; the same device is a loop.
             guard channel.remoteDeviceKey != account.device.agreementKey.publicKey.rawRepresentation
@@ -448,8 +515,18 @@ public actor Engine {
 
     private func register(_ channel: SecureChannel) async {
         let id = channel.remoteIdentity
-        if let old = channels[id], old !== channel { old.close() }
+        if let old = channels[id], old !== channel {
+            // Both Macs dialed each other at the same moment: both sides keep the same channel,
+            // the one opened by the smaller device key. Otherwise the new channel replaces the old.
+            let fresh = channelSince[id].map { ContinuousClock.now - $0 < .seconds(5) } ?? false
+            if fresh, old.remoteDeviceKey == channel.remoteDeviceKey, prefers(old, over: channel) {
+                channel.close()
+                return
+            }
+            old.close()
+        }
         channels[id] = channel
+        channelSince[id] = .now
         retryDelay[id] = nil
         emit(.presenceChanged(id, online: true))
         await sendAddress(over: channel)
@@ -459,11 +536,19 @@ public actor Engine {
         } else {
             await tellDevices(over: channel, about: id)
             try? await channel.send(Self.encode(.postino(available: actsAsPostino)))
+            await sendPrekey(over: channel)
             await deliverHeld(to: id, over: channel)
             await flushAcks(to: id, over: channel)
             await flushPending(to: id)
             await resumeDownloads(from: id)
         }
+    }
+
+    private func prefers(_ a: SecureChannel, over b: SecureChannel) -> Bool {
+        guard let mine = account?.device.agreementKey.publicKey.rawRepresentation else { return false }
+        let openerA = a.isInitiator ? mine : a.remoteDeviceKey
+        let openerB = b.isInitiator ? mine : b.remoteDeviceKey
+        return openerA.lexicographicallyPrecedes(openerB)
     }
 
     private func receiveLoop(_ channel: SecureChannel) async {
@@ -577,6 +662,9 @@ public actor Engine {
         case .fileUnavailable(let file):
             downloads[file] = nil
             return
+        case .prekey(let prekey):
+            await receivePrekey(prekey, from: contact)
+            return
         case .postino(let available):
             if available {
                 postini.insert(contact)
@@ -651,5 +739,42 @@ extension JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         return decoder
+    }
+}
+
+/// The first connection to report ready wins. Resumes with nil once every connection failed.
+final class ReadyRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Int?, Never>?
+    private var remaining: Int
+    private var decided = false
+
+    init(count: Int) { remaining = count }
+
+    func start(_ continuation: CheckedContinuation<Int?, Never>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    /// True if this index won.
+    func won(_ index: Int) -> Bool {
+        let winner: CheckedContinuation<Int?, Never>? = lock.withLock {
+            guard !decided else { return nil }
+            decided = true
+            defer { continuation = nil }
+            return continuation
+        }
+        winner?.resume(returning: index)
+        return winner != nil
+    }
+
+    func failed() {
+        let loser: CheckedContinuation<Int?, Never>? = lock.withLock {
+            remaining -= 1
+            guard remaining == 0, !decided else { return nil }
+            decided = true
+            defer { continuation = nil }
+            return continuation
+        }
+        loser?.resume(returning: nil)
     }
 }

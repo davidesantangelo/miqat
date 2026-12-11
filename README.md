@@ -49,11 +49,13 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 | M4 ✅ | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
 | M5 ✅ | Group chats (signed membership chain, fan-out delivery, mentions, up to 50 members) and multi-device sync |
 | M6 ✅ | Attachments (chunked, resumable, up to 100 MB), sender-generated link previews, notifications with quick reply |
-| M7 | Store-and-forward through friends ✅; still open: forward secrecy for sealed envelopes (rotating prekeys), NAT hole punching, larger groups |
+| M7 | Store-and-forward through friends ✅, forward secrecy for sealed envelopes with weekly signed prekeys ✅; still open: NAT hole punching, groups larger than 50 |
 
 ## Status
 
 Everything up to M6 works, plus the postino from M7:
+
+- Messages left with a friend are sealed to a signed prekey that each Mac rotates every week and deletes after three weeks, so a stolen Mac can't open older envelopes.
 
 - One-to-one and group chats, on the same network or across the internet.
 - Offline delivery, and the same account on several Macs kept in sync.

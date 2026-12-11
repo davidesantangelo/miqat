@@ -14,6 +14,7 @@ public struct SealedEnvelope: Codable, Sendable, Hashable, Identifiable {
     public let id: UUID
     public let sender: Data
     public let recipient: Data
+    /// The public key it was sealed to: a prekey of the recipient's device, or the device key itself.
     public let deviceKey: Data
     public let encapsulatedKey: Data
     public let ciphertext: Data
@@ -74,13 +75,19 @@ public struct SealedEnvelope: Codable, Sendable, Hashable, Identifiable {
     public var size: Int { ciphertext.count + encapsulatedKey.count + 200 }
 
     public func open(with device: DeviceKey, as me: IdentityKey, now: Date = .now) throws -> Data {
-        guard recipient == me.rawValue, deviceKey == device.agreementKey.publicKey.rawRepresentation else {
+        try open(with: device.agreementKey, as: me, now: now)
+    }
+
+    /// Opens with the private key the envelope was sealed to: the device key or one of its prekeys.
+    public func open(with privateKey: Curve25519.KeyAgreement.PrivateKey, as me: IdentityKey,
+                     now: Date = .now) throws -> Data {
+        guard recipient == me.rawValue, deviceKey == privateKey.publicKey.rawRepresentation else {
             throw Failure.wrongRecipient
         }
         guard expires > now else { throw Failure.expired }
         guard isSignatureValid else { throw Failure.badSignature }
         do {
-            var hpke = try HPKE.Recipient(privateKey: device.agreementKey, ciphersuite: Self.suite, info: Self.info,
+            var hpke = try HPKE.Recipient(privateKey: privateKey, ciphersuite: Self.suite, info: Self.info,
                                           encapsulatedKey: encapsulatedKey)
             return try hpke.open(ciphertext, authenticating: Self.associatedData(id: id, sender: sender,
                                                                                 recipient: recipient))

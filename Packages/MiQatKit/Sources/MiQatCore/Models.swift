@@ -36,11 +36,14 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     public var addressSequence: UInt64
     /// Known only as a member of a shared group: kept out of the chat list until there is a direct chat.
     public var isGroupOnly: Bool
+    /// The newest signed prekey of each of the contact's devices, for sealing envelopes.
+    public var prekeys: [SignedPrekey]
 
     public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
                 deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0,
-                isGroupOnly: Bool = false) {
+                isGroupOnly: Bool = false, prekeys: [SignedPrekey] = []) {
         self.isGroupOnly = isGroupOnly
+        self.prekeys = prekeys
         self.id = id
         self.displayName = displayName
         self.endpoints = endpoints
