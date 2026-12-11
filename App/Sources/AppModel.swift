@@ -6,6 +6,12 @@ import MiQatNet
 import MiQatStore
 import Observation
 
+/// What the chat pane shows: a one-to-one chat or a group.
+enum ChatID: Hashable {
+    case contact(IdentityKey)
+    case group(UUID)
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -18,15 +24,20 @@ final class AppModel {
 
     private(set) var phase: Phase = .loading
     private(set) var account: LocalAccount?
+    /// Every known person, including members of my groups I have no direct chat with.
     var contacts: [Contact] = []
-    var selection: Contact.ID?
+    /// People shown in the chat list.
+    var visibleContacts: [Contact] { contacts.filter { !$0.isGroupOnly && $0.id != myID } }
+    var groups: [GroupState] = []
+    var groupUnread: [UUID: Int] = [:]
+    var selection: ChatID?
     /// The loaded part of the open chat, oldest first: the newest page, plus older pages as the user scrolls up.
     var messages: [Message] = [] {
         didSet { messageIndex = Dictionary(messages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 }) }
     }
     private var messageIndex: [UUID: Int] = [:]
     private(set) var hasOlderMessages = false
-    private var loadedChat: IdentityKey?
+    private var loadedChat: ChatID?
     private var loadingOlder = false
     static let pageSize = 60
     var online: Set<IdentityKey> = []
@@ -173,7 +184,7 @@ final class AppModel {
         pendingInvite = nil
         if let contact = try? await engine.addContact(from: invite) {
             await reload()
-            selection = contact.id
+            selection = .contact(contact.id)
         }
     }
 
@@ -181,12 +192,18 @@ final class AppModel {
 
     func reload() async {
         contacts = (try? await engine.contacts()) ?? []
+        groups = await engine.groups()
         online = await engine.onlineContacts
         if let selection {
-            if isChatVisible { try? await engine.markRead(selection) }
+            if isChatVisible {
+                switch selection {
+                case .contact(let id): try? await engine.markRead(id)
+                case .group(let id): try? await engine.markRead(group: id)
+                }
+            }
             // Keep as many messages as are already on screen, so new events don't drop scrolled-back pages.
             let limit = loadedChat == selection ? max(Self.pageSize, messages.count) : Self.pageSize
-            let page = (try? await engine.messages(with: selection, limit: limit)) ?? []
+            let page = await self.page(of: selection, limit: limit, before: nil)
             loadedChat = selection
             messages = page
             hasOlderMessages = page.count == limit
@@ -196,6 +213,58 @@ final class AppModel {
             hasOlderMessages = false
         }
         unread = (try? await engine.unreadCounts()) ?? [:]
+        groupUnread = (try? await engine.groupUnreadCounts()) ?? [:]
+    }
+
+    private func page(of chat: ChatID, limit: Int, before: Message?) async -> [Message] {
+        switch chat {
+        case .contact(let id): (try? await engine.messages(with: id, limit: limit, before: before)) ?? []
+        case .group(let id): (try? await engine.messages(inGroup: id, limit: limit, before: before)) ?? []
+        }
+    }
+
+    var selectedContact: Contact? {
+        guard case .contact(let id) = selection else { return nil }
+        return contacts.first { $0.id == id }
+    }
+
+    var selectedGroup: GroupState? {
+        guard case .group(let id) = selection else { return nil }
+        return groups.first { $0.id == id }
+    }
+
+    var myID: IdentityKey? { account?.identity.publicKey }
+
+    // MARK: Groups
+
+    func createGroup(name: String, members: Set<IdentityKey>) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let group = try? await engine.createGroup(name: trimmed, members: Array(members)) else { return }
+        await reload()
+        selection = .group(group.id)
+    }
+
+    func addMembers(_ ids: Set<IdentityKey>, to group: UUID) async {
+        try? await engine.addMembers(Array(ids), to: group)
+        await reload()
+    }
+
+    func removeMember(_ id: IdentityKey, from group: UUID) async {
+        try? await engine.removeMember(id, from: group)
+        await reload()
+    }
+
+    func renameGroup(_ group: UUID, to name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        try? await engine.renameGroup(group, to: trimmed)
+        await reload()
+    }
+
+    func leaveGroup(_ group: UUID) async {
+        try? await engine.leaveGroup(group)
+        await reload()
     }
 
     /// Sends the composer text: a new message, a reply, or an edit of my message.
@@ -206,7 +275,10 @@ final class AppModel {
             try? await engine.edit(editing.id, text: trimmed)
             self.editing = nil
         } else {
-            _ = try? await engine.send(trimmed, to: selection, replyTo: replyingTo?.id)
+            switch selection {
+            case .contact(let id): _ = try? await engine.send(trimmed, to: id, replyTo: replyingTo?.id)
+            case .group(let id): _ = try? await engine.send(trimmed, toGroup: id, replyTo: replyingTo?.id)
+            }
             replyingTo = nil
         }
         await reload()
@@ -231,7 +303,7 @@ final class AppModel {
         guard let selection, let oldest = messages.first, hasOlderMessages, !loadingOlder else { return }
         loadingOlder = true
         defer { loadingOlder = false }
-        let page = (try? await engine.messages(with: selection, limit: Self.pageSize, before: oldest)) ?? []
+        let page = await self.page(of: selection, limit: Self.pageSize, before: oldest)
         guard selection == self.selection else { return }
         messages.insert(contentsOf: page, at: 0)
         hasOlderMessages = page.count == Self.pageSize
