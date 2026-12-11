@@ -3,6 +3,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @State private var showingInvite = false
+    @State private var showingAddContact = false
 
     var body: some View {
         @Bindable var model = model
@@ -13,17 +15,30 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
             .toolbar {
-                Button("Invita", systemImage: "plus") {}
+                Menu("New", systemImage: "plus") {
+                    Button("Invite someone…", systemImage: "qrcode") { showingInvite = true }
+                    Button("Add contact from invite…", systemImage: "person.badge.plus") { showingAddContact = true }
+                }
             }
         } detail: {
             if model.selection != nil {
                 ChatView()
             } else {
-                ContentUnavailableView("Nessuna chat", systemImage: "bubble.left.and.bubble.right",
-                                       description: Text("Scegli un contatto o invita qualcuno."))
+                ContentUnavailableView {
+                    Label("No chat selected", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    Text("Pick a contact, or invite someone to start.")
+                } actions: {
+                    Button("Invite someone") { showingInvite = true }
+                        .buttonStyle(.borderedProminent)
+                }
             }
         }
+        .sheet(isPresented: $showingInvite) { InviteSheet() }
+        .sheet(isPresented: $showingAddContact) { AddContactSheet() }
+        .onChange(of: model.pendingInvite) { if model.pendingInvite != nil { showingAddContact = true } }
         .onChange(of: model.selection) { Task { await model.reload() } }
+        .task { await model.reload() }
     }
 }
 
@@ -44,10 +59,10 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
 
             HStack {
-                TextField("Messaggio", text: $draft)
+                TextField("Message", text: $draft)
                     .textFieldStyle(.plain)
                     .onSubmit(send)
-                Button("Invia", systemImage: "arrow.up.circle.fill", action: send)
+                Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .font(.title2)
