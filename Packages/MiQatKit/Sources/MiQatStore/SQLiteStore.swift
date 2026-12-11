@@ -111,6 +111,17 @@ public final class SQLiteStore: MessageStore, Sendable {
                 CREATE INDEX message_attachment_pending ON message(contact) WHERE attachmentPending = 1;
                 """)
         }
+        migrator.registerMigration("v7-postino") { db in
+            try db.execute(sql: """
+                CREATE TABLE relay (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    recipient BLOB NOT NULL,
+                    envelope BLOB NOT NULL,
+                    expires DOUBLE NOT NULL
+                );
+                CREATE INDEX relay_recipient ON relay(recipient);
+                """)
+        }
         return migrator
     }
 
@@ -207,8 +218,8 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM message
-                WHERE contact = ? AND groupId IS NULL AND direction = 'outgoing' AND status = 'pending'
-                    AND isDeleted = 0
+                WHERE contact = ? AND groupId IS NULL AND direction = 'outgoing'
+                    AND status IN ('pending', 'viaRelay') AND isDeleted = 0
                 ORDER BY lamport, sentAt
                 """, arguments: [contact.rawValue]).map(Self.message)
         }
@@ -404,6 +415,36 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.read { db in
             try Row.fetchAll(db, sql: "SELECT * FROM message WHERE attachmentPending = 1 AND isDeleted = 0")
                 .map(Self.message)
+        }
+    }
+
+    // MARK: Postino
+
+    public func holdRelay(_ envelope: Data, id: UUID, recipient: IdentityKey, expires: Date) async throws {
+        try await queue.write { db in
+            try db.execute(sql: "INSERT OR IGNORE INTO relay (id, recipient, envelope, expires) VALUES (?, ?, ?, ?)",
+                           arguments: [id.uuidString, recipient.rawValue, envelope, expires.timeIntervalSince1970])
+        }
+    }
+
+    public func heldRelays(for recipient: IdentityKey, now: Date) async throws -> [Data] {
+        try await queue.write { db in
+            try db.execute(sql: "DELETE FROM relay WHERE expires <= ?", arguments: [now.timeIntervalSince1970])
+            return try Data.fetchAll(db, sql: "SELECT envelope FROM relay WHERE recipient = ?",
+                                     arguments: [recipient.rawValue])
+        }
+    }
+
+    public func removeRelays(ids: [UUID]) async throws {
+        guard !ids.isEmpty else { return }
+        try await queue.write { db in
+            for id in ids { try db.execute(sql: "DELETE FROM relay WHERE id = ?", arguments: [id.uuidString]) }
+        }
+    }
+
+    public func relayUsage() async throws -> Int {
+        try await queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(LENGTH(envelope)), 0) FROM relay") ?? 0
         }
     }
 
