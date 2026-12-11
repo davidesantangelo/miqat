@@ -7,7 +7,8 @@ Every Mac is both client and server; the first contact is made by exchanging an 
 
 - **Pure peer-to-peer.** No relay, signaling, STUN or directory server. Each Mac listens on a port and connects directly to its contacts.
 - **Works over the internet.** The port is opened on the home router with PCP, NAT-PMP or UPnP; IPv6 is used directly where available. Bonjour finds contacts on the same local network.
-- **End-to-end encrypted.** Live connections use the Noise protocol (`Noise_IK_25519_ChaChaPoly_SHA256`) built on CryptoKit.
+- **End-to-end encrypted.** Live connections use the Noise protocol (`Noise_IK_25519_ChaChaPoly_SHA256`) built on CryptoKit. Messages left with a friend for an offline contact are sealed with HPKE to the recipient's device and signed by the sender.
+- **Offline delivery.** Messages to an offline contact wait in a persistent outbox and go out when either side reconnects. Optionally, a mutual friend (the *postino*) holds sealed copies, so a message can arrive even if the sender is offline by then.
 - **No accounts.** A user is their public key. At sign-up the app shows a 24-word recovery key; the same words restore the same identity on another Mac.
 - **Honest limits.** If both peers are behind carrier-grade NAT with no IPv6 and no mutual contact, a direct connection is not possible, and the app says so.
 
@@ -15,13 +16,13 @@ Every Mac is both client and server; the first contact is made by exchanging an 
 
 | Path | Contents |
 | --- | --- |
-| `App/` | SwiftUI app (two-column window + menu bar extra) |
+| `App/` | SwiftUI app (two-column window, settings, menu bar extra, notifications) |
 | `Packages/MiQatKit/` | Swift package with all the logic |
-| `MiQatCore` | Models: contacts, messages, endpoints, Lamport clock |
-| `MiQatCrypto` | Identity derived from the recovery key, device keys, fingerprints (Noise and HPKE coming) |
+| `MiQatCore` | Models: contacts, messages, attachments, link previews, Lamport clock, Markdown and code highlighting |
+| `MiQatCrypto` | Recovery key and identity, device keys, invites, Noise IK, signed address records, group chains, sealed envelopes |
 | `MiQatNet` | Listener, Bonjour, PCP/NAT-PMP/UPnP port mapping |
 | `MiQatStore` | SQLite persistence through GRDB, outbox, FTS5 search |
-| `MiQatEngine` | Delivery, retries, sync, address gossip |
+| `MiQatEngine` | Delivery, retries, groups, file transfer, multi-device sync, postino, address gossip |
 
 ## Development
 
@@ -46,13 +47,20 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 | M2 ✅ | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
 | M3 ✅ | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
 | M4 ✅ | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
-| M5 | Group chats: signed membership chain, fan-out delivery, mentions (up to 50 members) |
-| M6 | Attachments and notifications: chunked files and voice notes, sender-generated link previews, quick reply |
-| M7 | Later: store-and-forward through friends, hole punching, Double Ratchet or MLS, large groups |
+| M5 ✅ | Group chats (signed membership chain, fan-out delivery, mentions, up to 50 members) and multi-device sync |
+| M6 ✅ | Attachments (chunked, resumable, up to 100 MB), sender-generated link previews, notifications with quick reply |
+| M7 | Store-and-forward through friends ✅; still open: forward secrecy for sealed envelopes (rotating prekeys), NAT hole punching, larger groups |
 
 ## Status
 
-Two Macs can chat end to end encrypted on the same network (M2) and across the internet (M4), with persistence, replies, reactions, edits, read receipts and search (M3). On launch MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and renews the mapping every 30 minutes; Settings shows whether the Mac is reachable, and warns about carrier-grade NAT. Each Mac tells its contacts where it can be reached with a signed address record, so a contact whose address changes stays reachable. Group chats (M5) are next.
+Everything up to M6 works, plus the postino from M7:
+
+- One-to-one and group chats, on the same network or across the internet.
+- Offline delivery, and the same account on several Macs kept in sync.
+- Replies, reactions, edits, deletes, read receipts and search.
+- Files up to 100 MB, link previews and notifications.
+
+On launch, MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and renews the mapping every 30 minutes. Settings shows whether the Mac is reachable and warns about carrier-grade NAT. Each Mac tells its contacts where it can be reached with a signed address record, so a contact whose address changes stays reachable.
 
 ## Performance
 
