@@ -56,8 +56,9 @@ import Testing
 
         // Each side sends a signed address record on connect, and the other applies it.
         let learned = try await waitUntil {
-            try await bobEngine.contacts().first?.addressSequence ?? 0 > 0
-                && aliceEngine.contacts().first?.addressSequence ?? 0 > 0
+            let bobSees = try await bobEngine.contacts().first?.addressSequence ?? 0
+            let aliceSees = try await aliceEngine.contacts().first?.addressSequence ?? 0
+            return bobSees > 0 && aliceSees > 0
         }
         #expect(learned)
         let aliceForBob = try await bobEngine.contacts().first
