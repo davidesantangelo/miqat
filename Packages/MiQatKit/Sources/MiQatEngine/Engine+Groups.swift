@@ -24,7 +24,7 @@ extension Engine {
     /// Clears the unread flag of a group chat. Groups send no read receipts.
     public func markRead(group: UUID) async throws {
         let ids = try await store.markAllRead(inGroup: group)
-        if !ids.isEmpty { sink.yield(.groupsChanged) }
+        if !ids.isEmpty { emit(.groupsChanged) }
     }
 
     // MARK: Changing membership
@@ -38,7 +38,7 @@ extension Engine {
         let state = try GroupState.create(name: name, me: me(account), members: cards, by: account.identity)
         try await persist(state)
         try await distribute(state, to: state.memberIDs)
-        sink.yield(.groupsChanged)
+        emit(.groupsChanged)
         return state
     }
 
@@ -74,7 +74,7 @@ extension Engine {
         let message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: clock.tick(),
                               status: others.isEmpty ? .delivered : .pending, replyTo: replyTo)
         try await store.save(message)
-        sink.yield(.groupsChanged)
+        emit(.groupsChanged)
         for member in others {
             let op = UUID()
             try await enqueue(.groupMessage(op: op, group: group, message: WireMessage(message)),
@@ -114,7 +114,7 @@ extension Engine {
             message.status = .delivered
             try? await store.save(message)
         }
-        if !ids.isEmpty { sink.yield(.groupsChanged) }
+        if !ids.isEmpty { emit(.groupsChanged) }
     }
 
     func receiveGroupChain(_ chain: [GroupOperation], from sender: IdentityKey) async {
@@ -133,7 +133,7 @@ extension Engine {
             chosen = incoming
         }
         try? await persist(chosen)
-        sink.yield(.groupsChanged)
+        emit(.groupsChanged)
     }
 
     func receiveGroupMessage(_ wire: WireMessage, in group: UUID, from sender: IdentityKey) async -> Bool {
@@ -144,7 +144,7 @@ extension Engine {
                                   sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
                                   replyTo: wire.replyTo, isUnread: true)
             try? await store.save(message)
-            sink.yield(.groupsChanged)
+            emit(.groupsChanged)
         }
         return true
     }
@@ -162,10 +162,15 @@ extension Engine {
         try await persist(state)
         // Everyone who was or is a member learns the change, so removed members know too.
         try await distribute(state, to: Array(Set(before + state.memberIDs)))
-        sink.yield(.groupsChanged)
+        emit(.groupsChanged)
     }
 
     /// Saves the chain, and every member I can't reach yet as a hidden contact.
+    /// A group learned from another of my Macs.
+    func adoptGroup(_ state: GroupState) async {
+        try? await persist(state)
+    }
+
     private func persist(_ state: GroupState) async throws {
         groupStates[state.id] = state
         try await store.saveGroupChain(Self.encode(state.chain), for: state.id)
@@ -176,7 +181,7 @@ extension Engine {
             contact.isGroupOnly = true
             try await store.save(contact)
         }
-        sink.yield(.contactsChanged)
+        emit(.contactsChanged)
     }
 
     private func distribute(_ state: GroupState, to members: [IdentityKey]) async throws {

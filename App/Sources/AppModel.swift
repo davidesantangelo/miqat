@@ -27,7 +27,7 @@ final class AppModel {
     /// Every known person, including members of my groups I have no direct chat with.
     var contacts: [Contact] = []
     /// People shown in the chat list.
-    var visibleContacts: [Contact] { contacts.filter { !$0.isGroupOnly } }
+    var visibleContacts: [Contact] { contacts.filter { !$0.isGroupOnly && $0.id != myID } }
     var groups: [GroupState] = []
     var groupUnread: [UUID: Int] = [:]
     var selection: ChatID?

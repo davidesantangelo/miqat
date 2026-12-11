@@ -26,6 +26,18 @@ enum WireFrame: Codable, Sendable {
     /// A group's whole operation chain, sent to every member after each change.
     case groupChain(op: UUID, chain: [GroupOperation])
     case groupMessage(op: UUID, group: UUID, message: WireMessage)
+    /// A contact telling me which of my Macs it has seen, so my Macs can find each other.
+    case devices(keys: [Data], endpoints: [Endpoint])
+    /// Between my own Macs: "send me your changes after this point", the answer, and "I have news".
+    case syncRequest(after: UInt64)
+    case syncBatch(items: [SyncItem], upTo: UInt64, more: Bool)
+    case syncHint
+}
+
+enum SyncItem: Codable, Sendable {
+    case message(Message)
+    case contact(Contact)
+    case group([GroupOperation])
 }
 
 struct WireMessage: Codable, Sendable {
@@ -45,6 +57,7 @@ public actor Engine {
     private var browser: PeerBrowser?
     var channels: [IdentityKey: SecureChannel] = [:]
     var groupStates: [UUID: GroupState] = [:]
+    var syncHintTask: Task<Void, Never>?
     private var connecting: Set<IdentityKey> = []
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
@@ -78,7 +91,8 @@ public actor Engine {
         let listener = try PeerListener(
             port: port,
             bonjourName: bonjour ? "MiQat \(id.prefix(10))" : nil,
-            txt: [MiQatNet.identityTXTKey: id]
+            txt: [MiQatNet.identityTXTKey: id,
+                  MiQatNet.deviceTXTKey: account.device.agreementKey.publicKey.rawRepresentation.base64URLEncoded]
         )
         let actualPort = try await listener.start()
         self.listener = listener
@@ -146,7 +160,7 @@ public actor Engine {
         guard result != reachability || !mappingReported else { return }
         mappingReported = true
         reachability = result
-        sink.yield(.reachabilityChanged(result))
+        emit(.reachabilityChanged(result))
         // Contacts online now learn the new address; the rest get it when they next connect.
         for channel in channels.values { await sendAddress(over: channel) }
     }
@@ -169,7 +183,7 @@ public actor Engine {
         contact.endpoints = Array(endpoints.prefix(8))
         contact.addressSequence = record.sequence
         try? await store.save(contact)
-        sink.yield(.contactsChanged)
+        emit(.contactsChanged)
     }
 
     public var onlineContacts: Set<IdentityKey> { Set(channels.keys) }
@@ -192,7 +206,7 @@ public actor Engine {
     public func addContact(from invite: Invite) async throws -> Contact {
         let contact = invite.contact
         try await store.save(contact)
-        sink.yield(.contactsChanged)
+        emit(.contactsChanged)
         if account != nil {
             Task { await self.connect(to: contact.id) }
         }
@@ -205,7 +219,7 @@ public actor Engine {
         let message = Message(contact: contact, direction: .outgoing, text: text, lamport: clock.tick(),
                               replyTo: replyTo)
         try await store.save(message)
-        sink.yield(.messagesChanged(contact))
+        emit(.messagesChanged(contact))
         if let channel = channels[contact] {
             try? await channel.send(Self.encode(.message(WireMessage(message))))
         } else {
@@ -228,7 +242,7 @@ public actor Engine {
               var message = try await store.message(id: messageID), !message.isDeleted else { return }
         let added = message.toggleReaction(emoji, from: me)
         try await store.save(message)
-        sink.yield(.messagesChanged(message.contact))
+        emit(.messagesChanged(message.contact))
         for recipient in recipients(of: message) {
             let op = UUID()
             try await enqueue(.reaction(op: op, message: messageID, emoji: emoji, added: added), id: op, to: recipient)
@@ -242,7 +256,7 @@ public actor Engine {
         message.text = text
         message.editedAt = .now
         try await store.save(message)
-        sink.yield(.messagesChanged(message.contact))
+        emit(.messagesChanged(message.contact))
         for recipient in recipients(of: message) {
             let op = UUID()
             try await enqueue(.edit(op: op, message: messageID, text: text, editedAt: message.editedAt!),
@@ -258,7 +272,7 @@ public actor Engine {
         message.reactions = []
         message.isUnread = false
         try await store.save(message)
-        sink.yield(.messagesChanged(message.contact))
+        emit(.messagesChanged(message.contact))
         if message.direction == .outgoing {
             for recipient in recipients(of: message) {
                 let op = UUID()
@@ -271,7 +285,7 @@ public actor Engine {
     public func markRead(_ contact: IdentityKey) async throws {
         let unread = try await store.markAllRead(with: contact)
         guard !unread.isEmpty else { return }
-        sink.yield(.messagesChanged(contact))
+        emit(.messagesChanged(contact))
         if sendsReadReceipts {
             let op = UUID()
             try await enqueue(.read(op: op, ids: unread), id: op, to: contact)
@@ -351,7 +365,14 @@ public actor Engine {
             try await connection.start()
             let channel = try await SecureChannel.accept(over: connection, account: account)
             let id = channel.remoteIdentity
-            guard id != account.identity.publicKey else { channel.close(); return }
+            // My own identity on another device is a sibling Mac; the same device is a loop.
+            guard channel.remoteDeviceKey != account.device.agreementKey.publicKey.rawRepresentation
+            else { channel.close(); return }
+            if id == account.identity.publicKey {
+                await rememberSiblings([channel.remoteDeviceKey], endpoints: [])
+                await register(channel)
+                return
+            }
 
             // A peer that completed the handshake holds our invite: add or update it as a contact.
             let existing = try await store.contacts().first(where: { $0.id == id })
@@ -361,7 +382,7 @@ public actor Engine {
             }
             if existing == nil || existing?.deviceKeys != contact.deviceKeys {
                 try await store.save(contact)
-                sink.yield(.contactsChanged)
+                emit(.contactsChanged)
             }
             await register(channel)
         } catch {
@@ -371,8 +392,16 @@ public actor Engine {
 
     func updateNearby(_ peers: [PeerBrowser.Peer]) async {
         var found: [IdentityKey: NWEndpoint] = [:]
+        let me = account?.identity.publicKey
+        let myDevice = account?.device.agreementKey.publicKey.rawRepresentation
         for peer in peers where peer.identityKey.count == 32 {
-            found[IdentityKey(rawValue: peer.identityKey)] = peer.endpoint
+            let id = IdentityKey(rawValue: peer.identityKey)
+            if id == me {
+                // Another Mac signed in to my account, or this Mac's own advertisement.
+                guard let device = peer.deviceKey, device != myDevice else { continue }
+                await rememberSiblings([device], endpoints: [])
+            }
+            found[id] = peer.endpoint
         }
         nearby = found
         let known = Set((try? await store.contacts())?.map(\.id) ?? [])
@@ -386,10 +415,15 @@ public actor Engine {
         if let old = channels[id], old !== channel { old.close() }
         channels[id] = channel
         retryDelay[id] = nil
-        sink.yield(.presenceChanged(id, online: true))
+        emit(.presenceChanged(id, online: true))
         await sendAddress(over: channel)
         Task { await self.receiveLoop(channel) }
-        await flushPending(to: id)
+        if id == account?.identity.publicKey {
+            await requestSync(over: channel)
+        } else {
+            await tellDevices(over: channel, about: id)
+            await flushPending(to: id)
+        }
     }
 
     private func receiveLoop(_ channel: SecureChannel) async {
@@ -404,7 +438,7 @@ public actor Engine {
         channel.close()
         if channels[channel.remoteIdentity] === channel {
             channels[channel.remoteIdentity] = nil
-            sink.yield(.presenceChanged(channel.remoteIdentity, online: false))
+            emit(.presenceChanged(channel.remoteIdentity, online: false))
         }
     }
 
@@ -479,13 +513,28 @@ public actor Engine {
             await receiveGroupChain(chain, from: contact)
             try? await channel.send(Self.encode(.ack([op])))
             return
+        case .devices(let keys, let endpoints):
+            await rememberSiblings(keys, endpoints: endpoints)
+            return
+        case .syncRequest(let after):
+            guard contact == account?.identity.publicKey else { return }
+            await answerSync(after: after, over: channel)
+            return
+        case .syncBatch(let items, let upTo, let more):
+            guard contact == account?.identity.publicKey else { return }
+            await applySync(items, upTo: upTo, more: more, from: channel)
+            return
+        case .syncHint:
+            guard contact == account?.identity.publicKey else { return }
+            await requestSync(over: channel)
+            return
         case .groupMessage(let op, let group, let wire):
             // Unknown group or sender: no ack, so the sender keeps it and retries after the chain arrives.
             guard await receiveGroupMessage(wire, in: group, from: contact) else { return }
             try? await channel.send(Self.encode(.ack([op])))
             return
         }
-        sink.yield(.messagesChanged(contact))
+        emit(.messagesChanged(contact))
     }
 
     private func flushPending(to contact: IdentityKey) async {

@@ -85,7 +85,30 @@ public final class SQLiteStore: MessageStore, Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("v5-device-sync") { db in
+            // Every local change bumps its row to the end, so a sibling Mac can ask for "everything after N".
+            try db.execute(sql: """
+                CREATE TABLE changeLog (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    UNIQUE(kind, key)
+                );
+                CREATE TABLE syncCursor (
+                    device BLOB PRIMARY KEY NOT NULL,
+                    seq INTEGER NOT NULL
+                );
+                INSERT INTO changeLog (kind, key) SELECT 'c', hex(id) FROM contact;
+                INSERT INTO changeLog (kind, key) SELECT 'g', id FROM groupChain;
+                INSERT INTO changeLog (kind, key) SELECT 'm', id FROM message ORDER BY lamport;
+                """)
+        }
         return migrator
+    }
+
+    private static func log(_ kind: StoreChange.Kind, _ key: String, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM changeLog WHERE kind = ? AND key = ?", arguments: [kind.rawValue, key])
+        try db.execute(sql: "INSERT INTO changeLog (kind, key) VALUES (?, ?)", arguments: [kind.rawValue, key])
     }
 
     // MARK: JSON columns
@@ -118,6 +141,7 @@ public final class SQLiteStore: MessageStore, Sendable {
                 """, arguments: [merged.id.rawValue, merged.displayName, try Self.json(merged.endpoints),
                                  try Self.json(merged.deviceKeys), merged.isVerified,
                                  Int64(bitPattern: merged.addressSequence), merged.isGroupOnly])
+            try Self.log(.contact, StoreChange.key(merged.id), in: db)
         }
     }
 
@@ -195,6 +219,7 @@ public final class SQLiteStore: MessageStore, Sendable {
             let ids = try String.fetchAll(db, sql: "SELECT id FROM message WHERE \(filter) AND isUnread = 1",
                                           arguments: [key])
             try db.execute(sql: "UPDATE message SET isUnread = 0 WHERE \(filter) AND isUnread = 1", arguments: [key])
+            for id in ids { try Self.log(.message, id, in: db) }
             return ids.compactMap(UUID.init(uuidString:))
         }
     }
@@ -227,6 +252,7 @@ public final class SQLiteStore: MessageStore, Sendable {
                     message.editedAt?.timeIntervalSince1970, message.isDeleted, message.isUnread,
                     try Self.json(message.reactions), message.group?.uuidString,
                 ])
+            try Self.log(.message, message.id.uuidString, in: db)
             // Status, read and reaction changes leave the text alone: skip the index.
             if let previous {
                 let oldText: String = previous["text"]
@@ -354,6 +380,36 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.write { db in
             try db.execute(sql: "INSERT OR REPLACE INTO groupChain (id, chain) VALUES (?, ?)",
                            arguments: [group.uuidString, chain])
+            try Self.log(.group, group.uuidString, in: db)
+        }
+    }
+
+    // MARK: Device sync
+
+    public func changes(after seq: UInt64, limit: Int) async throws -> [StoreChange] {
+        try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM changeLog WHERE seq > ? ORDER BY seq LIMIT ?",
+                             arguments: [Int64(bitPattern: seq), limit]).compactMap { row in
+                let seq: Int64 = row["seq"]
+                let kind: String = row["kind"]
+                return StoreChange.Kind(rawValue: kind).map {
+                    StoreChange(seq: UInt64(bitPattern: seq), kind: $0, key: row["key"])
+                }
+            }
+        }
+    }
+
+    public func syncCursor(for device: Data) async throws -> UInt64 {
+        try await queue.read { db in
+            UInt64(bitPattern: try Int64.fetchOne(db, sql: "SELECT seq FROM syncCursor WHERE device = ?",
+                                                  arguments: [device]) ?? 0)
+        }
+    }
+
+    public func setSyncCursor(_ seq: UInt64, for device: Data) async throws {
+        try await queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO syncCursor (device, seq) VALUES (?, ?)",
+                           arguments: [device, Int64(bitPattern: seq)])
         }
     }
 

@@ -153,3 +153,38 @@ public struct LamportClock: Sendable {
         value = max(value, remote) + 1
     }
 }
+
+extension Message.Status {
+    /// How far delivery got, so two copies of a message can keep the furthest.
+    public var rank: Int {
+        switch self {
+        case .pending: 0
+        case .viaRelay: 1
+        case .delivered: 2
+        case .read: 3
+        }
+    }
+}
+
+extension Message {
+    /// Combines my copy of a message with the copy another of my Macs has.
+    /// Delivery keeps the furthest state, deletion and reading stick, a later edit wins,
+    /// and reactions follow the other copy.
+    public func merged(with other: Message) -> Message {
+        var result = self
+        if other.status.rank > status.rank { result.status = other.status }
+        result.isUnread = isUnread && other.isUnread
+        if isDeleted || other.isDeleted {
+            result.isDeleted = true
+            result.text = ""
+            result.reactions = []
+            return result
+        }
+        if (other.editedAt ?? .distantPast) > (editedAt ?? .distantPast) {
+            result.text = other.text
+            result.editedAt = other.editedAt
+        }
+        result.reactions = other.reactions
+        return result
+    }
+}

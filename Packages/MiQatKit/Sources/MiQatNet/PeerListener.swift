@@ -65,6 +65,7 @@ public final class PeerBrowser: @unchecked Sendable {
     public struct Peer: @unchecked Sendable, Hashable {
         public let identityKey: Data
         public let endpoint: NWEndpoint
+        public var deviceKey: Data? = nil
     }
 
     private let browser = NWBrowser(
@@ -86,7 +87,8 @@ public final class PeerBrowser: @unchecked Sendable {
                       let id = txt[MiQatNet.identityTXTKey],
                       let key = Self.decode(id)
                 else { return nil }
-                return Peer(identityKey: key, endpoint: result.endpoint)
+                return Peer(identityKey: key, endpoint: result.endpoint,
+                            deviceKey: txt[MiQatNet.deviceTXTKey].flatMap(Self.decode))
             }
             continuation.yield(found)
         }
