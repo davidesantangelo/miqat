@@ -71,6 +71,20 @@ public final class SQLiteStore: MessageStore, Sendable {
                 CREATE INDEX outbox_contact ON outbox(contact, createdAt);
                 """)
         }
+        migrator.registerMigration("v4-groups") { db in
+            try db.execute(sql: """
+                ALTER TABLE message ADD COLUMN groupId TEXT;
+                CREATE INDEX message_group ON message(groupId, lamport) WHERE groupId IS NOT NULL;
+                CREATE INDEX message_group_unread ON message(groupId) WHERE isUnread = 1 AND groupId IS NOT NULL;
+                ALTER TABLE contact ADD COLUMN isGroupOnly BOOLEAN NOT NULL DEFAULT 0;
+                ALTER TABLE outbox ADD COLUMN messageId TEXT;
+                CREATE INDEX outbox_message ON outbox(messageId) WHERE messageId IS NOT NULL;
+                CREATE TABLE groupChain (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    chain BLOB NOT NULL
+                );
+                """)
+        }
         return migrator
     }
 
@@ -98,11 +112,12 @@ public final class SQLiteStore: MessageStore, Sendable {
                                             arguments: [contact.id.rawValue]).map(Self.contact)
             let merged = existing?.merged(with: contact) ?? contact
             try db.execute(sql: """
-                INSERT OR REPLACE INTO contact (id, displayName, endpoints, deviceKeys, isVerified, addressSequence)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO contact
+                    (id, displayName, endpoints, deviceKeys, isVerified, addressSequence, isGroupOnly)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [merged.id.rawValue, merged.displayName, try Self.json(merged.endpoints),
                                  try Self.json(merged.deviceKeys), merged.isVerified,
-                                 Int64(bitPattern: merged.addressSequence)])
+                                 Int64(bitPattern: merged.addressSequence), merged.isGroupOnly])
         }
     }
 
@@ -114,7 +129,8 @@ public final class SQLiteStore: MessageStore, Sendable {
             endpoints: try decode([Endpoint].self, row["endpoints"]),
             deviceKeys: try decode([Data].self, row["deviceKeys"]),
             isVerified: row["isVerified"],
-            addressSequence: UInt64(bitPattern: sequence)
+            addressSequence: UInt64(bitPattern: sequence),
+            isGroupOnly: row["isGroupOnly"]
         )
     }
 
@@ -122,25 +138,34 @@ public final class SQLiteStore: MessageStore, Sendable {
 
     public func messages(with contact: IdentityKey) async throws -> [Message] {
         try await queue.read { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM message WHERE contact = ? ORDER BY lamport, sentAt",
+            try Row.fetchAll(db, sql: "SELECT * FROM message WHERE contact = ? AND groupId IS NULL ORDER BY lamport, sentAt",
                              arguments: [contact.rawValue]).map(Self.message)
         }
     }
 
     public func messages(with contact: IdentityKey, limit: Int, before: Message?) async throws -> [Message] {
+        try await page(where: "contact = ? AND groupId IS NULL", contact.rawValue, limit: limit, before: before)
+    }
+
+    public func messages(inGroup group: UUID, limit: Int, before: Message?) async throws -> [Message] {
+        try await page(where: "groupId = ?", group.uuidString, limit: limit, before: before)
+    }
+
+    private func page(where filter: String, _ key: any DatabaseValueConvertible & Sendable, limit: Int,
+                      before: Message?) async throws -> [Message] {
         try await queue.read { db in
             let rows: [Row]
             if let before {
                 rows = try Row.fetchAll(db, sql: """
                     SELECT * FROM message
-                    WHERE contact = ? AND (lamport < ? OR (lamport = ? AND sentAt < ?))
+                    WHERE \(filter) AND (lamport < ? OR (lamport = ? AND sentAt < ?))
                     ORDER BY lamport DESC, sentAt DESC LIMIT ?
-                    """, arguments: [contact.rawValue, Int64(bitPattern: before.lamport),
+                    """, arguments: [key, Int64(bitPattern: before.lamport),
                                      Int64(bitPattern: before.lamport), before.sentAt.timeIntervalSince1970, limit])
             } else {
                 rows = try Row.fetchAll(db, sql: """
-                    SELECT * FROM message WHERE contact = ? ORDER BY lamport DESC, sentAt DESC LIMIT ?
-                    """, arguments: [contact.rawValue, limit])
+                    SELECT * FROM message WHERE \(filter) ORDER BY lamport DESC, sentAt DESC LIMIT ?
+                    """, arguments: [key, limit])
             }
             return try rows.reversed().map(Self.message)
         }
@@ -150,18 +175,26 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM message
-                WHERE contact = ? AND direction = 'outgoing' AND status = 'pending' AND isDeleted = 0
+                WHERE contact = ? AND groupId IS NULL AND direction = 'outgoing' AND status = 'pending'
+                    AND isDeleted = 0
                 ORDER BY lamport, sentAt
                 """, arguments: [contact.rawValue]).map(Self.message)
         }
     }
 
     public func markAllRead(with contact: IdentityKey) async throws -> [UUID] {
+        try await markRead(where: "contact = ? AND groupId IS NULL", contact.rawValue)
+    }
+
+    public func markAllRead(inGroup group: UUID) async throws -> [UUID] {
+        try await markRead(where: "groupId = ?", group.uuidString)
+    }
+
+    private func markRead(where filter: String, _ key: any DatabaseValueConvertible & Sendable) async throws -> [UUID] {
         try await queue.write { db in
-            let ids = try String.fetchAll(db, sql: "SELECT id FROM message WHERE contact = ? AND isUnread = 1",
-                                          arguments: [contact.rawValue])
-            try db.execute(sql: "UPDATE message SET isUnread = 0 WHERE contact = ? AND isUnread = 1",
-                           arguments: [contact.rawValue])
+            let ids = try String.fetchAll(db, sql: "SELECT id FROM message WHERE \(filter) AND isUnread = 1",
+                                          arguments: [key])
+            try db.execute(sql: "UPDATE message SET isUnread = 0 WHERE \(filter) AND isUnread = 1", arguments: [key])
             return ids.compactMap(UUID.init(uuidString:))
         }
     }
@@ -181,8 +214,8 @@ public final class SQLiteStore: MessageStore, Sendable {
             try db.execute(sql: """
                 INSERT INTO message
                     (id, contact, direction, text, sentAt, lamport, status, replyTo, editedAt,
-                     isDeleted, isUnread, reactions)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     isDeleted, isUnread, reactions, groupId)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     text = excluded.text, status = excluded.status, replyTo = excluded.replyTo,
                     editedAt = excluded.editedAt, isDeleted = excluded.isDeleted,
@@ -192,7 +225,7 @@ public final class SQLiteStore: MessageStore, Sendable {
                     message.sentAt.timeIntervalSince1970, Int64(bitPattern: message.lamport),
                     message.status.rawValue, message.replyTo?.uuidString,
                     message.editedAt?.timeIntervalSince1970, message.isDeleted, message.isUnread,
-                    try Self.json(message.reactions),
+                    try Self.json(message.reactions), message.group?.uuidString,
                 ])
             // Status, read and reaction changes leave the text alone: skip the index.
             if let previous {
@@ -216,9 +249,24 @@ public final class SQLiteStore: MessageStore, Sendable {
         try await queue.read { db in
             var counts: [IdentityKey: Int] = [:]
             for row in try Row.fetchAll(db, sql: """
-                SELECT contact, COUNT(*) AS n FROM message WHERE isUnread = 1 AND isDeleted = 0 GROUP BY contact
+                SELECT contact, COUNT(*) AS n FROM message
+                WHERE isUnread = 1 AND isDeleted = 0 AND groupId IS NULL GROUP BY contact
                 """) {
                 counts[IdentityKey(rawValue: row["contact"])] = row["n"]
+            }
+            return counts
+        }
+    }
+
+    public func groupUnreadCounts() async throws -> [UUID: Int] {
+        try await queue.read { db in
+            var counts: [UUID: Int] = [:]
+            for row in try Row.fetchAll(db, sql: """
+                SELECT groupId, COUNT(*) AS n FROM message
+                WHERE isUnread = 1 AND isDeleted = 0 AND groupId IS NOT NULL GROUP BY groupId
+                """) {
+                let group: String = row["groupId"]
+                if let id = UUID(uuidString: group) { counts[id] = row["n"] }
             }
             return counts
         }
@@ -230,9 +278,11 @@ public final class SQLiteStore: MessageStore, Sendable {
         let lamport: Int64 = row["lamport"]
         let sentAt: Double = row["sentAt"]
         let idString: String = row["id"]
+        let group: String? = row["groupId"]
         return Message(
             id: UUID(uuidString: idString) ?? UUID(),
             contact: IdentityKey(rawValue: row["contact"]),
+            group: group.flatMap(UUID.init(uuidString:)),
             direction: Message.Direction(rawValue: row["direction"]) ?? .incoming,
             text: row["text"],
             sentAt: Date(timeIntervalSince1970: sentAt),
@@ -250,9 +300,10 @@ public final class SQLiteStore: MessageStore, Sendable {
 
     public func enqueue(_ item: OutboxItem) async throws {
         try await queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO outbox (id, contact, payload, createdAt) VALUES (?, ?, ?, ?)",
-                           arguments: [item.id.uuidString, item.contact.rawValue, item.payload,
-                                       item.createdAt.timeIntervalSince1970])
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO outbox (id, contact, payload, createdAt, messageId) VALUES (?, ?, ?, ?, ?)
+                """, arguments: [item.id.uuidString, item.contact.rawValue, item.payload,
+                                 item.createdAt.timeIntervalSince1970, item.message?.uuidString])
         }
     }
 
@@ -262,8 +313,10 @@ public final class SQLiteStore: MessageStore, Sendable {
                              arguments: [contact.rawValue]).map { row in
                 let id: String = row["id"]
                 let createdAt: Double = row["createdAt"]
+                let message: String? = row["messageId"]
                 return OutboxItem(id: UUID(uuidString: id) ?? UUID(), contact: IdentityKey(rawValue: row["contact"]),
-                                  payload: row["payload"], createdAt: Date(timeIntervalSince1970: createdAt))
+                                  payload: row["payload"], createdAt: Date(timeIntervalSince1970: createdAt),
+                                  message: message.flatMap(UUID.init(uuidString:)))
             }
         }
     }
@@ -274,6 +327,33 @@ public final class SQLiteStore: MessageStore, Sendable {
             for id in ids {
                 try db.execute(sql: "DELETE FROM outbox WHERE id = ?", arguments: [id.uuidString])
             }
+        }
+    }
+
+    public func outboxCount(forMessage message: UUID) async throws -> Int {
+        try await queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM outbox WHERE messageId = ?",
+                             arguments: [message.uuidString]) ?? 0
+        }
+    }
+
+    // MARK: Groups
+
+    public func groupChains() async throws -> [UUID: Data] {
+        try await queue.read { db in
+            var result: [UUID: Data] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT id, chain FROM groupChain") {
+                let id: String = row["id"]
+                if let uuid = UUID(uuidString: id) { result[uuid] = row["chain"] }
+            }
+            return result
+        }
+    }
+
+    public func saveGroupChain(_ chain: Data, for group: UUID) async throws {
+        try await queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO groupChain (id, chain) VALUES (?, ?)",
+                           arguments: [group.uuidString, chain])
         }
     }
 

@@ -13,6 +13,15 @@ public protocol MessageStore: Sendable {
     func pendingMessages(to contact: IdentityKey) async throws -> [Message]
     /// Clears the unread flag of a chat and returns the ids that were unread.
     func markAllRead(with contact: IdentityKey) async throws -> [UUID]
+
+    func messages(inGroup group: UUID, limit: Int, before: Message?) async throws -> [Message]
+    func markAllRead(inGroup group: UUID) async throws -> [UUID]
+    func groupUnreadCounts() async throws -> [UUID: Int]
+    /// Each group's operation chain, encoded by the engine.
+    func groupChains() async throws -> [UUID: Data]
+    func saveGroupChain(_ chain: Data, for group: UUID) async throws
+    /// Outbox items still delivering a group message.
+    func outboxCount(forMessage message: UUID) async throws -> Int
     func message(id: UUID) async throws -> Message?
     func save(_ message: Message) async throws
     func unreadCounts() async throws -> [IdentityKey: Int]
@@ -36,6 +45,8 @@ extension Contact {
         }
         merged.isVerified = isVerified || newer.isVerified
         merged.addressSequence = Swift.max(addressSequence, newer.addressSequence)
+        // Once there is a direct chat, the contact stays visible.
+        merged.isGroupOnly = isGroupOnly && newer.isGroupOnly
         return merged
     }
 }
@@ -54,6 +65,7 @@ public actor InMemoryStore: MessageStore {
     private var storedContacts: [Contact] = []
     private var storedMessages: [UUID: Message] = [:]
     private var storedOutbox: [OutboxItem] = []
+    private var storedChains: [UUID: Data] = [:]
 
     public init(contacts: [Contact] = []) { self.storedContacts = contacts }
 
@@ -69,7 +81,7 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func messages(with contact: IdentityKey) -> [Message] {
-        storedMessages.values.filter { $0.contact == contact }
+        storedMessages.values.filter { $0.contact == contact && $0.group == nil }
             .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
     }
 
@@ -86,9 +98,40 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func markAllRead(with contact: IdentityKey) -> [UUID] {
-        let ids = storedMessages.values.filter { $0.contact == contact && $0.isUnread }.map(\.id)
+        let ids = storedMessages.values.filter { $0.contact == contact && $0.group == nil && $0.isUnread }.map(\.id)
         for id in ids { storedMessages[id]?.isUnread = false }
         return ids
+    }
+
+    public func messages(inGroup group: UUID, limit: Int, before: Message?) -> [Message] {
+        var all = storedMessages.values.filter { $0.group == group }
+            .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
+        if let before {
+            all = all.filter { ($0.lamport, $0.sentAt) < (before.lamport, before.sentAt) }
+        }
+        return Array(all.suffix(limit))
+    }
+
+    public func markAllRead(inGroup group: UUID) -> [UUID] {
+        let ids = storedMessages.values.filter { $0.group == group && $0.isUnread }.map(\.id)
+        for id in ids { storedMessages[id]?.isUnread = false }
+        return ids
+    }
+
+    public func groupUnreadCounts() -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for message in storedMessages.values where message.isUnread && !message.isDeleted {
+            if let group = message.group { counts[group, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    public func groupChains() -> [UUID: Data] { storedChains }
+
+    public func saveGroupChain(_ chain: Data, for group: UUID) { storedChains[group] = chain }
+
+    public func outboxCount(forMessage message: UUID) -> Int {
+        storedOutbox.filter { $0.message == message }.count
     }
 
     public func message(id: UUID) -> Message? { storedMessages[id] }
@@ -97,7 +140,7 @@ public actor InMemoryStore: MessageStore {
 
     public func unreadCounts() -> [IdentityKey: Int] {
         var counts: [IdentityKey: Int] = [:]
-        for message in storedMessages.values where message.isUnread && !message.isDeleted {
+        for message in storedMessages.values where message.isUnread && !message.isDeleted && message.group == nil {
             counts[message.contact, default: 0] += 1
         }
         return counts

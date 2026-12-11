@@ -34,9 +34,13 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     public var isVerified: Bool
     /// Sequence number of the newest signed address record applied to `endpoints`.
     public var addressSequence: UInt64
+    /// Known only as a member of a shared group: kept out of the chat list until there is a direct chat.
+    public var isGroupOnly: Bool
 
     public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
-                deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0) {
+                deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0,
+                isGroupOnly: Bool = false) {
+        self.isGroupOnly = isGroupOnly
         self.id = id
         self.displayName = displayName
         self.endpoints = endpoints
@@ -62,7 +66,10 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     public enum Status: String, Sendable, Codable { case pending, delivered, read, viaRelay }
 
     public let id: UUID
+    /// The other person in a direct chat. In a group chat: the author (me, for outgoing messages).
     public let contact: IdentityKey
+    /// The group the message belongs to, or nil in a direct chat.
+    public let group: UUID?
     public let direction: Direction
     public var text: String
     public let sentAt: Date
@@ -75,12 +82,13 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     public var isUnread: Bool
     public var reactions: [Reaction]
 
-    public init(id: UUID = UUID(), contact: IdentityKey, direction: Direction, text: String,
+    public init(id: UUID = UUID(), contact: IdentityKey, group: UUID? = nil, direction: Direction, text: String,
                 sentAt: Date = .now, lamport: UInt64, status: Status = .pending,
                 replyTo: UUID? = nil, editedAt: Date? = nil, isDeleted: Bool = false,
                 isUnread: Bool = false, reactions: [Reaction] = []) {
         self.id = id
         self.contact = contact
+        self.group = group
         self.direction = direction
         self.text = text
         self.sentAt = sentAt
@@ -116,10 +124,13 @@ public struct OutboxItem: Identifiable, Hashable, Sendable, Codable {
     public let contact: IdentityKey
     public let payload: Data
     public let createdAt: Date
+    /// The group message this item delivers, so the message turns delivered once every member has it.
+    public let message: UUID?
 
-    public init(id: UUID, contact: IdentityKey, payload: Data, createdAt: Date = .now) {
+    public init(id: UUID, contact: IdentityKey, payload: Data, createdAt: Date = .now, message: UUID? = nil) {
         self.id = id
         self.contact = contact
+        self.message = message
         self.payload = payload
         self.createdAt = createdAt
     }

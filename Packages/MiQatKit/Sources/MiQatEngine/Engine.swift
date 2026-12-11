@@ -10,6 +10,7 @@ public enum EngineEvent: Sendable {
     case messagesChanged(IdentityKey)
     case presenceChanged(IdentityKey, online: Bool)
     case reachabilityChanged(Reachability)
+    case groupsChanged
 }
 
 /// What travels inside a secure channel. Every frame except `ack` carries an id the receiver acks.
@@ -22,6 +23,9 @@ enum WireFrame: Codable, Sendable {
     case delete(op: UUID, message: UUID)
     /// Where the sender can be reached now. Idempotent, so it is never acked.
     case address(AddressRecord)
+    /// A group's whole operation chain, sent to every member after each change.
+    case groupChain(op: UUID, chain: [GroupOperation])
+    case groupMessage(op: UUID, group: UUID, message: WireMessage)
 }
 
 struct WireMessage: Codable, Sendable {
@@ -34,12 +38,13 @@ struct WireMessage: Codable, Sendable {
 
 /// Orchestrates connections, delivery, retries and acks. The UI talks only to this.
 public actor Engine {
-    private let store: MessageStore
-    private var clock = LamportClock()
-    private var account: LocalAccount?
+    let store: MessageStore
+    var clock = LamportClock()
+    var account: LocalAccount?
     private var listener: PeerListener?
     private var browser: PeerBrowser?
-    private var channels: [IdentityKey: SecureChannel] = [:]
+    var channels: [IdentityKey: SecureChannel] = [:]
+    var groupStates: [UUID: GroupState] = [:]
     private var connecting: Set<IdentityKey> = []
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
@@ -54,7 +59,7 @@ public actor Engine {
     public var sendsReadReceipts = true
 
     public nonisolated let events: AsyncStream<EngineEvent>
-    private let sink: AsyncStream<EngineEvent>.Continuation
+    let sink: AsyncStream<EngineEvent>.Continuation
 
     public init(store: MessageStore) {
         self.store = store
@@ -110,6 +115,7 @@ public actor Engine {
             }
         }
 
+        await loadGroups()
         Task { await self.connectToAll() }
         return actualPort
     }
@@ -121,6 +127,8 @@ public actor Engine {
         browser?.cancel()
         for channel in channels.values { channel.close() }
         channels.removeAll()
+        // A stopped engine neither dials out nor accepts, even if a retry was already scheduled.
+        account = nil
     }
 
     /// Endpoints to put in an invite or an address record: the LAN and IPv6 ones, then the router mapping.
@@ -221,8 +229,10 @@ public actor Engine {
         let added = message.toggleReaction(emoji, from: me)
         try await store.save(message)
         sink.yield(.messagesChanged(message.contact))
-        let op = UUID()
-        try await enqueue(.reaction(op: op, message: messageID, emoji: emoji, added: added), id: op, to: message.contact)
+        for recipient in recipients(of: message) {
+            let op = UUID()
+            try await enqueue(.reaction(op: op, message: messageID, emoji: emoji, added: added), id: op, to: recipient)
+        }
     }
 
     /// Edits one of my messages, here and on the contact's Mac.
@@ -233,9 +243,11 @@ public actor Engine {
         message.editedAt = .now
         try await store.save(message)
         sink.yield(.messagesChanged(message.contact))
-        let op = UUID()
-        try await enqueue(.edit(op: op, message: messageID, text: text, editedAt: message.editedAt!),
-                          id: op, to: message.contact)
+        for recipient in recipients(of: message) {
+            let op = UUID()
+            try await enqueue(.edit(op: op, message: messageID, text: text, editedAt: message.editedAt!),
+                              id: op, to: recipient)
+        }
     }
 
     /// Deletes a message. Mine are deleted for everyone; theirs only here.
@@ -248,8 +260,10 @@ public actor Engine {
         try await store.save(message)
         sink.yield(.messagesChanged(message.contact))
         if message.direction == .outgoing {
-            let op = UUID()
-            try await enqueue(.delete(op: op, message: messageID), id: op, to: message.contact)
+            for recipient in recipients(of: message) {
+                let op = UUID()
+                try await enqueue(.delete(op: op, message: messageID), id: op, to: recipient)
+            }
         }
     }
 
@@ -265,9 +279,9 @@ public actor Engine {
     }
 
     /// Stores a control frame in the outbox and sends it now if possible.
-    private func enqueue(_ frame: WireFrame, id: UUID, to contact: IdentityKey) async throws {
+    func enqueue(_ frame: WireFrame, id: UUID, to contact: IdentityKey, message: UUID? = nil) async throws {
         let payload = Self.encode(frame)
-        try await store.enqueue(OutboxItem(id: id, contact: contact, payload: payload))
+        try await store.enqueue(OutboxItem(id: id, contact: contact, payload: payload, message: message))
         if let channel = channels[contact] {
             try? await channel.send(payload)
         } else {
@@ -409,7 +423,11 @@ public actor Engine {
             try? await channel.send(Self.encode(.ack([wire.id])))
 
         case .ack(let ids):
+            let acked = Set(ids)
+            let groupMessages = Set(((try? await store.outbox(for: contact)) ?? [])
+                .filter { acked.contains($0.id) }.compactMap(\.message))
             try? await store.removeOutbox(ids: ids)
+            await markDeliveredIfComplete(groupMessages)
             for id in ids {
                 guard var message = try? await store.message(id: id),
                       message.contact == contact, message.direction == .outgoing, message.status == .pending
@@ -428,7 +446,7 @@ public actor Engine {
             try? await channel.send(Self.encode(.ack([op])))
 
         case .reaction(let op, let messageID, let emoji, let added):
-            if var message = try? await store.message(id: messageID), message.contact == contact {
+            if var message = try? await store.message(id: messageID), mayReact(contact, to: message) {
                 message.setReaction(emoji, from: contact, added: added)
                 try? await store.save(message)
             }
@@ -456,6 +474,15 @@ public actor Engine {
             try? await channel.send(Self.encode(.ack([op])))
         case .address(let record):
             await apply(record, from: contact)
+            return
+        case .groupChain(let op, let chain):
+            await receiveGroupChain(chain, from: contact)
+            try? await channel.send(Self.encode(.ack([op])))
+            return
+        case .groupMessage(let op, let group, let wire):
+            // Unknown group or sender: no ack, so the sender keeps it and retries after the chain arrives.
+            guard await receiveGroupMessage(wire, in: group, from: contact) else { return }
+            try? await channel.send(Self.encode(.ack([op])))
             return
         }
         sink.yield(.messagesChanged(contact))
