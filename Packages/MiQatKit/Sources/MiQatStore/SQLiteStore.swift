@@ -103,6 +103,14 @@ public final class SQLiteStore: MessageStore, Sendable {
                 INSERT INTO changeLog (kind, key) SELECT 'm', id FROM message ORDER BY lamport;
                 """)
         }
+        migrator.registerMigration("v6-attachments") { db in
+            try db.execute(sql: """
+                ALTER TABLE message ADD COLUMN attachment TEXT;
+                ALTER TABLE message ADD COLUMN linkPreview TEXT;
+                ALTER TABLE message ADD COLUMN attachmentPending BOOLEAN NOT NULL DEFAULT 0;
+                CREATE INDEX message_attachment_pending ON message(contact) WHERE attachmentPending = 1;
+                """)
+        }
         return migrator
     }
 
@@ -239,18 +247,22 @@ public final class SQLiteStore: MessageStore, Sendable {
             try db.execute(sql: """
                 INSERT INTO message
                     (id, contact, direction, text, sentAt, lamport, status, replyTo, editedAt,
-                     isDeleted, isUnread, reactions, groupId)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     isDeleted, isUnread, reactions, groupId, attachment, linkPreview, attachmentPending)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     text = excluded.text, status = excluded.status, replyTo = excluded.replyTo,
                     editedAt = excluded.editedAt, isDeleted = excluded.isDeleted,
-                    isUnread = excluded.isUnread, reactions = excluded.reactions
+                    isUnread = excluded.isUnread, reactions = excluded.reactions,
+                    attachment = excluded.attachment, linkPreview = excluded.linkPreview,
+                    attachmentPending = excluded.attachmentPending
                 """, arguments: [
                     message.id.uuidString, message.contact.rawValue, message.direction.rawValue, message.text,
                     message.sentAt.timeIntervalSince1970, Int64(bitPattern: message.lamport),
                     message.status.rawValue, message.replyTo?.uuidString,
                     message.editedAt?.timeIntervalSince1970, message.isDeleted, message.isUnread,
                     try Self.json(message.reactions), message.group?.uuidString,
+                    try message.attachment.map { try Self.json($0) }, try message.linkPreview.map { try Self.json($0) },
+                    message.attachment.map { !$0.isComplete } ?? false,
                 ])
             try Self.log(.message, message.id.uuidString, in: db)
             // Status, read and reaction changes leave the text alone: skip the index.
@@ -305,6 +317,8 @@ public final class SQLiteStore: MessageStore, Sendable {
         let sentAt: Double = row["sentAt"]
         let idString: String = row["id"]
         let group: String? = row["groupId"]
+        let attachmentJSON: String? = row["attachment"]
+        let previewJSON: String? = row["linkPreview"]
         return Message(
             id: UUID(uuidString: idString) ?? UUID(),
             contact: IdentityKey(rawValue: row["contact"]),
@@ -318,7 +332,9 @@ public final class SQLiteStore: MessageStore, Sendable {
             editedAt: editedAt.map(Date.init(timeIntervalSince1970:)),
             isDeleted: row["isDeleted"],
             isUnread: row["isUnread"],
-            reactions: try decode([Reaction].self, row["reactions"])
+            reactions: try decode([Reaction].self, row["reactions"]),
+            attachment: try attachmentJSON.map { try decode(Attachment.self, $0) },
+            linkPreview: try previewJSON.map { try decode(LinkPreview.self, $0) }
         )
     }
 
@@ -381,6 +397,13 @@ public final class SQLiteStore: MessageStore, Sendable {
             try db.execute(sql: "INSERT OR REPLACE INTO groupChain (id, chain) VALUES (?, ?)",
                            arguments: [group.uuidString, chain])
             try Self.log(.group, group.uuidString, in: db)
+        }
+    }
+
+    public func pendingAttachments() async throws -> [Message] {
+        try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM message WHERE attachmentPending = 1 AND isDeleted = 0")
+                .map(Self.message)
         }
     }
 

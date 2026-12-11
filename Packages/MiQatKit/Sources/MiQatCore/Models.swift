@@ -81,11 +81,16 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     /// Incoming messages not yet seen by the user.
     public var isUnread: Bool
     public var reactions: [Reaction]
+    public var attachment: Attachment?
+    public var linkPreview: LinkPreview?
 
     public init(id: UUID = UUID(), contact: IdentityKey, group: UUID? = nil, direction: Direction, text: String,
                 sentAt: Date = .now, lamport: UInt64, status: Status = .pending,
                 replyTo: UUID? = nil, editedAt: Date? = nil, isDeleted: Bool = false,
-                isUnread: Bool = false, reactions: [Reaction] = []) {
+                isUnread: Bool = false, reactions: [Reaction] = [], attachment: Attachment? = nil,
+                linkPreview: LinkPreview? = nil) {
+        self.attachment = attachment
+        self.linkPreview = linkPreview
         self.id = id
         self.contact = contact
         self.group = group
@@ -178,8 +183,13 @@ extension Message {
             result.isDeleted = true
             result.text = ""
             result.reactions = []
+            result.attachment = nil
+            result.linkPreview = nil
             return result
         }
+        // Each Mac keeps its own copy of the file: its progress is never taken from the other.
+        if result.attachment == nil { result.attachment = other.attachment?.announced }
+        if result.linkPreview == nil { result.linkPreview = other.linkPreview }
         if (other.editedAt ?? .distantPast) > (editedAt ?? .distantPast) {
             result.text = other.text
             result.editedAt = other.editedAt

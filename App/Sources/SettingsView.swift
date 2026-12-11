@@ -5,6 +5,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var readReceipts = true
     @State private var showWords = false
+    @State private var notifications = true
+    @State private var linkPreviews = true
 
     var body: some View {
         Form {
@@ -12,6 +14,14 @@ struct SettingsView: View {
                 Toggle("Send read receipts", isOn: $readReceipts)
                     .onChange(of: readReceipts) { model.setReadReceipts(readReceipts) }
                 Text("When off, your contacts don't see when you've read their messages.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Messages") {
+                Toggle("Show notifications", isOn: $notifications)
+                    .onChange(of: notifications) { model.setNotifications(notifications) }
+                Toggle("Send link previews", isOn: $linkPreviews)
+                    .onChange(of: linkPreviews) { model.setLinkPreviews(linkPreviews) }
+                Text("Your Mac fetches the page title when you send a link, so the people you write to never load it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Connectivity") {
@@ -34,7 +44,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520)
-        .onAppear { readReceipts = model.readReceipts }
+        .onAppear {
+            readReceipts = model.readReceipts
+            notifications = model.notificationsOn
+            linkPreviews = model.linkPreviews
+        }
     }
 }
 
