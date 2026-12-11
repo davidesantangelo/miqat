@@ -42,6 +42,8 @@ enum WireFrame: Codable, Sendable {
     case postino(available: Bool)
     case relayDeposit(op: UUID, envelope: SealedEnvelope)
     case relayDelivery(op: UUID, envelopes: [SealedEnvelope])
+    /// My device's current prekey, for envelopes left with a postino.
+    case prekey(SignedPrekey)
 }
 
 enum SyncItem: Codable, Sendable {
@@ -459,6 +461,7 @@ public actor Engine {
         } else {
             await tellDevices(over: channel, about: id)
             try? await channel.send(Self.encode(.postino(available: actsAsPostino)))
+            await sendPrekey(over: channel)
             await deliverHeld(to: id, over: channel)
             await flushAcks(to: id, over: channel)
             await flushPending(to: id)
@@ -576,6 +579,9 @@ public actor Engine {
             return
         case .fileUnavailable(let file):
             downloads[file] = nil
+            return
+        case .prekey(let prekey):
+            await receivePrekey(prekey, from: contact)
             return
         case .postino(let available):
             if available {

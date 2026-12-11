@@ -67,4 +67,54 @@ import Testing
             try await aliceAgain.message(id: sent.id)?.status == .delivered
         })
     }
+
+    /// After Alice and Bob have met once, Alice holds Bob's signed prekey; a message left with Paul
+    /// is sealed to that prekey and Bob opens it with the private prekey kept in his store.
+    @Test func envelopesAreSealedToPrekeys() async throws {
+        let alice = try account("Alice"), bob = try account("Bob"), paul = try account("Paul")
+        let aliceStore = try SQLiteStore.inMemory(), bobStore = try SQLiteStore.inMemory()
+        let aliceEngine = Engine(store: aliceStore)
+        let bobEngine = Engine(store: bobStore)
+        let paulEngine = Engine(store: try SQLiteStore.inMemory())
+        defer { Task { await aliceEngine.stop(); await bobEngine.stop(); await paulEngine.stop() } }
+
+        let paulPort = try await paulEngine.start(account: paul, bonjour: false, portMapping: false)
+        await paulEngine.setActsAsPostino(true)
+        let alicePort = try await aliceEngine.start(account: alice, bonjour: false, portMapping: false)
+        let bobPort = try await bobEngine.start(account: bob, bonjour: false, portMapping: false)
+
+        let paulInvite = try Invite.parse(paul.invite(endpoints: [Endpoint(host: "127.0.0.1", port: paulPort, kind: .lan)]).link)
+        let bobInvite = try Invite.parse(bob.invite(endpoints: [Endpoint(host: "127.0.0.1", port: bobPort, kind: .lan)]).link)
+        let aliceInvite = try Invite.parse(alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: alicePort, kind: .lan)]).link)
+
+        try await paulEngine.addContact(from: bobInvite)
+        try await bobEngine.addContact(from: paulInvite)
+        try await bobEngine.addContact(from: aliceInvite)
+        try await aliceEngine.addContact(from: paulInvite)
+        try await aliceEngine.addContact(from: bobInvite)
+
+        // Meeting Bob once gives Alice his prekey.
+        #expect(try await eventually {
+            try await aliceStore.contacts().first { $0.id == bob.identity.publicKey }?.prekeys.count == 1
+        })
+        let prekey = try #require(try await aliceStore.contacts().first { $0.id == bob.identity.publicKey }?.prekeys.first)
+        #expect(prekey.isValid(for: bob.identity.publicKey))
+        #expect(try await bobStore.myPrekeys().map(\.publicKey) == [prekey.publicKey])
+        #expect(try await eventually { await aliceEngine.onlineContacts.contains(paul.identity.publicKey) })
+
+        // Bob goes away; the message travels by Paul, sealed to the prekey.
+        await bobEngine.stop()
+        #expect(try await eventually { await !aliceEngine.onlineContacts.contains(bob.identity.publicKey) })
+        let sent = try await aliceEngine.send("Sealed to a prekey", to: bob.identity.publicKey)
+        #expect(try await eventually { try await aliceEngine.message(id: sent.id)?.status == .viaRelay })
+        await aliceEngine.stop()
+
+        let bobAgain = Engine(store: bobStore)
+        try await bobAgain.start(account: bob, port: bobPort, bonjour: false, portMapping: false)
+        defer { Task { await bobAgain.stop() } }
+        await bobAgain.connect(to: paul.identity.publicKey)
+        #expect(try await eventually {
+            try await bobAgain.messages(with: alice.identity.publicKey).contains { $0.id == sent.id }
+        })
+    }
 }
