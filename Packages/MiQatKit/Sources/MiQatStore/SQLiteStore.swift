@@ -56,6 +56,9 @@ public final class SQLiteStore: MessageStore, Sendable {
                 CREATE VIRTUAL TABLE message_fts USING fts5(messageId UNINDEXED, text);
                 """)
         }
+        migrator.registerMigration("v2-address-sequence") { db in
+            try db.execute(sql: "ALTER TABLE contact ADD COLUMN addressSequence INTEGER NOT NULL DEFAULT 0")
+        }
         return migrator
     }
 
@@ -83,20 +86,23 @@ public final class SQLiteStore: MessageStore, Sendable {
                                             arguments: [contact.id.rawValue]).map(Self.contact)
             let merged = existing?.merged(with: contact) ?? contact
             try db.execute(sql: """
-                INSERT OR REPLACE INTO contact (id, displayName, endpoints, deviceKeys, isVerified)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO contact (id, displayName, endpoints, deviceKeys, isVerified, addressSequence)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """, arguments: [merged.id.rawValue, merged.displayName, try Self.json(merged.endpoints),
-                                 try Self.json(merged.deviceKeys), merged.isVerified])
+                                 try Self.json(merged.deviceKeys), merged.isVerified,
+                                 Int64(bitPattern: merged.addressSequence)])
         }
     }
 
     private static func contact(_ row: Row) throws -> Contact {
-        Contact(
+        let sequence: Int64 = row["addressSequence"]
+        return Contact(
             id: IdentityKey(rawValue: row["id"]),
             displayName: row["displayName"],
             endpoints: try decode([Endpoint].self, row["endpoints"]),
             deviceKeys: try decode([Data].self, row["deviceKeys"]),
-            isVerified: row["isVerified"]
+            isVerified: row["isVerified"],
+            addressSequence: UInt64(bitPattern: sequence)
         )
     }
 

@@ -1,3 +1,4 @@
+import MiQatNet
 import SwiftUI
 
 struct SettingsView: View {
@@ -12,6 +13,9 @@ struct SettingsView: View {
                     .onChange(of: readReceipts) { model.setReadReceipts(readReceipts) }
                 Text("When off, your contacts don't see when you've read their messages.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Connectivity") {
+                ReachabilityRow(reachability: model.reachability, port: model.listeningPort)
             }
             Section("Identity") {
                 if let account = model.account {
@@ -31,5 +35,48 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .onAppear { readReceipts = model.readReceipts }
+    }
+}
+
+/// How contacts on other networks can reach this Mac, in plain words.
+struct ReachabilityRow: View {
+    let reachability: Reachability?
+    let port: UInt16?
+
+    var body: some View {
+        if let port {
+            LabeledContent("Listening port", value: String(port))
+        }
+        if let reachability {
+            if let endpoint = reachability.publicEndpoint, let method = reachability.method {
+                Label("Reachable from the internet", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                LabeledContent("Public address", value: "\(endpoint.host):\(endpoint.port)")
+                LabeledContent("Opened with", value: method.rawValue)
+            } else if reachability.behindCarrierNAT {
+                Label("Your provider shares one public address among many customers (CGNAT)",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(reachability.hasGlobalIPv6
+                     ? "Contacts with IPv6 can still reach you directly."
+                     : "Contacts outside your network can reach you only if their own Mac is reachable.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if reachability.hasGlobalIPv6 {
+                Label("Reachable over IPv6", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("Your router didn't open an IPv4 port. Contacts without IPv6 can reach you only on the same network.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Label("Reachable on this network only", systemImage: "wifi")
+                    .foregroundStyle(.secondary)
+                Text("Turn on UPnP or NAT-PMP on your router so contacts elsewhere can reach you.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking your router…").foregroundStyle(.secondary)
+            }
+        }
     }
 }
