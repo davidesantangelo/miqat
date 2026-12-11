@@ -25,6 +25,8 @@ targets:
         product: MiQatCrypto
       - package: MiQatKit
         product: MiQatNet
+      - package: MiQatKit
+        product: MiQatStore
     entitlements:
       path: App/MiQat.entitlements
       properties:

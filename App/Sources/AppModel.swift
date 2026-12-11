@@ -22,6 +22,17 @@ final class AppModel {
     var selection: Contact.ID?
     var messages: [Message] = []
     var online: Set<IdentityKey> = []
+    var unread: [IdentityKey: Int] = [:]
+    /// The message being answered, shown above the composer.
+    var replyingTo: Message?
+    /// My message being edited in the composer.
+    var editing: Message?
+    var searchText = "" {
+        didSet { Task { await runSearch() } }
+    }
+    var searchResults: [Message] = []
+    /// True while the chat window is key, so incoming messages in the open chat count as read.
+    var isChatVisible = true
     private var engineStarted = false
 
     /// An invite opened from a link, waiting for the user to confirm.
@@ -33,7 +44,7 @@ final class AppModel {
 
     init(secrets: SecretStore = KeychainSecretStore(service: "com.miqat.MiQat")) {
         accounts = AccountStore(secrets: secrets)
-        engine = Engine(store: InMemoryStore())
+        engine = Engine(store: Self.makeStore())
         do {
             account = try accounts.load()
             phase = account == nil ? .onboarding : .ready
@@ -41,6 +52,19 @@ final class AppModel {
             phase = .failed("The Keychain could not be read (\(error)).")
         }
         if account != nil { startEngine() }
+    }
+
+    /// The SQLite database in Application Support (inside the app's sandbox container).
+    private static func makeStore() -> MessageStore {
+        do {
+            let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true)
+                .appendingPathComponent("MiQat", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return try SQLiteStore(path: folder.appendingPathComponent("miqat.sqlite").path)
+        } catch {
+            return InMemoryStore()
+        }
     }
 
     // MARK: Engine
@@ -59,7 +83,9 @@ final class AppModel {
             defaults.set(Int(port), forKey: Self.portKey)
         }
         let chosenPort = port
+        let receipts = readReceipts
         Task {
+            await engine.setSendsReadReceipts(receipts)
             do {
                 try await engine.start(account: account, port: chosenPort)
             } catch {
@@ -141,16 +167,58 @@ final class AppModel {
         contacts = (try? await engine.contacts()) ?? []
         online = await engine.onlineContacts
         if let selection {
+            if isChatVisible { try? await engine.markRead(selection) }
             messages = (try? await engine.messages(with: selection)) ?? []
         } else {
             messages = []
         }
+        unread = (try? await engine.unreadCounts()) ?? [:]
     }
 
-    func send(_ text: String) async {
-        guard let selection, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        _ = try? await engine.send(text, to: selection)
+    /// Sends the composer text: a new message, a reply, or an edit of my message.
+    func submit(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let selection, !trimmed.isEmpty else { return }
+        if let editing {
+            try? await engine.edit(editing.id, text: trimmed)
+            self.editing = nil
+        } else {
+            _ = try? await engine.send(trimmed, to: selection, replyTo: replyingTo?.id)
+            replyingTo = nil
+        }
         await reload()
+    }
+
+    func toggleReaction(_ emoji: String, on message: Message) async {
+        try? await engine.toggleReaction(emoji, on: message.id)
+        await reload()
+    }
+
+    func delete(_ message: Message) async {
+        try? await engine.delete(message.id)
+        await reload()
+    }
+
+    func message(id: UUID) -> Message? {
+        messages.first { $0.id == id }
+    }
+
+    func setReadReceipts(_ on: Bool) {
+        UserDefaults.standard.set(!on, forKey: "readReceiptsOff")
+        let engine = self.engine
+        Task { await engine.setSendsReadReceipts(on) }
+    }
+
+    var readReceipts: Bool { !UserDefaults.standard.bool(forKey: "readReceiptsOff") }
+
+    private func runSearch() async {
+        let query = searchText
+        let results = (try? await engine.search(query)) ?? []
+        if query == searchText { searchResults = results }
+    }
+
+    func contactName(_ id: IdentityKey) -> String {
+        contacts.first { $0.id == id }?.displayName ?? "Unknown"
     }
 
     static func describe(_ error: Error) -> String {
