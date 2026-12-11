@@ -1,0 +1,39 @@
+# Genera MiQat.xcodeproj con: brew install xcodegen && xcodegen
+name: MiQat
+options:
+  bundleIdPrefix: com.miqat
+  deploymentTarget:
+    macOS: "15.0"
+packages:
+  MiQatKit:
+    path: Packages/MiQatKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+targets:
+  MiQat:
+    type: application
+    platform: macOS
+    sources: [App/Sources]
+    dependencies:
+      - package: MiQatKit
+        product: MiQatEngine
+      - package: MiQatKit
+        product: MiQatCore
+    entitlements:
+      path: App/MiQat.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.server: true
+        com.apple.security.network.client: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: MiQat
+        LSApplicationCategoryType: public.app-category.social-networking
+        NSLocalNetworkUsageDescription: MiQat usa la rete locale per trovare i tuoi contatti sullo stesso Wi-Fi.
+        NSBonjourServices: [_miqat._tcp]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.miqat.invite
+            CFBundleURLSchemes: [miqat]
