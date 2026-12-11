@@ -23,6 +23,8 @@ targets:
         product: MiQatCore
       - package: MiQatKit
         product: MiQatCrypto
+      - package: MiQatKit
+        product: MiQatNet
     entitlements:
       path: App/MiQat.entitlements
       properties:

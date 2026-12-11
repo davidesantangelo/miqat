@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MiQatCore
 
 /// The user on this Mac: identity (from the recovery seed), this Mac's device key and a display name.
 public struct LocalAccount: Sendable {
@@ -7,8 +8,9 @@ public struct LocalAccount: Sendable {
     public let device: DeviceKey
     public let displayName: String
 
-    public func invite(now: Date = .now) throws -> Invite {
-        try Invite.create(identity: identity, device: device, displayName: displayName, now: now)
+    public func invite(endpoints: [Endpoint] = [], now: Date = .now) throws -> Invite {
+        try Invite.create(identity: identity, device: device, displayName: displayName,
+                          endpoints: endpoints, now: now)
     }
 }
 

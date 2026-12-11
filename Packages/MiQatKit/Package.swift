@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "MiQatEngine", targets: ["MiQatEngine"]),
         .library(name: "MiQatCore", targets: ["MiQatCore"]),
         .library(name: "MiQatCrypto", targets: ["MiQatCrypto"]),
+        .library(name: "MiQatNet", targets: ["MiQatNet"]),
     ],
     targets: [
         .target(name: "MiQatCore"),
@@ -20,7 +21,11 @@ let package = Package(
         .target(name: "MiQatStore", dependencies: ["MiQatCore"]),
         .target(name: "MiQatEngine", dependencies: ["MiQatCore", "MiQatCrypto", "MiQatNet", "MiQatStore"]),
         .testTarget(name: "MiQatCoreTests", dependencies: ["MiQatCore"]),
-        .testTarget(name: "MiQatCryptoTests", dependencies: ["MiQatCrypto"]),
+        .testTarget(
+            name: "MiQatCryptoTests",
+            dependencies: ["MiQatCrypto"],
+            resources: [.copy("Resources/noise-ik-vector.json")]
+        ),
         .testTarget(name: "MiQatEngineTests", dependencies: ["MiQatEngine", "MiQatCrypto", "MiQatStore", "MiQatCore"]),
     ]
 )

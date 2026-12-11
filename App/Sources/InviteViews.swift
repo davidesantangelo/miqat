@@ -40,7 +40,7 @@ struct InviteSheet: View {
         }
         .padding(28)
         .frame(width: 420)
-        .task { invite = try? model.makeInvite() }
+        .task { invite = try? await model.makeInvite() }
     }
 }
 

@@ -2,6 +2,7 @@ import Foundation
 import MiQatCore
 import MiQatCrypto
 import MiQatEngine
+import MiQatNet
 import MiQatStore
 import Observation
 
@@ -20,6 +21,8 @@ final class AppModel {
     var contacts: [Contact] = []
     var selection: Contact.ID?
     var messages: [Message] = []
+    var online: Set<IdentityKey> = []
+    private var engineStarted = false
 
     /// An invite opened from a link, waiting for the user to confirm.
     var pendingInvite: Invite?
@@ -37,6 +40,39 @@ final class AppModel {
         } catch {
             phase = .failed("The Keychain could not be read (\(error)).")
         }
+        if account != nil { startEngine() }
+    }
+
+    // MARK: Engine
+
+    private static let portKey = "listeningPort"
+
+    /// Starts listening on a stable port (picked once) and follows engine events.
+    func startEngine() {
+        guard let account, !engineStarted else { return }
+        engineStarted = true
+        let engine = self.engine
+        let defaults = UserDefaults.standard
+        var port = UInt16(truncatingIfNeeded: defaults.integer(forKey: Self.portKey))
+        if !MiQatNet.portRange.contains(port) {
+            port = UInt16.random(in: MiQatNet.portRange)
+            defaults.set(Int(port), forKey: Self.portKey)
+        }
+        let chosenPort = port
+        Task {
+            do {
+                try await engine.start(account: account, port: chosenPort)
+            } catch {
+                // The saved port is taken: fall back to any free port for this session.
+                _ = try? await engine.start(account: account, port: nil)
+            }
+            await reload()
+        }
+        Task {
+            for await _ in engine.events {
+                await reload()
+            }
+        }
     }
 
     // MARK: Onboarding
@@ -51,12 +87,14 @@ final class AppModel {
     /// Called after the user has confirmed the recovery words.
     func finishOnboarding() {
         phase = .ready
+        startEngine()
     }
 
     func restoreAccount(phrase: String, displayName: String) throws {
         let words = phrase.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
         account = try accounts.restore(words: words, displayName: displayName)
         phase = .ready
+        startEngine()
     }
 
     func recoveryWords() -> [String] {
@@ -65,9 +103,9 @@ final class AppModel {
 
     // MARK: Invites and contacts
 
-    func makeInvite() throws -> Invite {
+    func makeInvite() async throws -> Invite {
         guard let account else { throw InviteError.malformed }
-        return try account.invite()
+        return try account.invite(endpoints: await engine.localEndpoints())
     }
 
     func handle(url: URL) {
@@ -101,6 +139,7 @@ final class AppModel {
 
     func reload() async {
         contacts = (try? await engine.contacts()) ?? []
+        online = await engine.onlineContacts
         if let selection {
             messages = (try? await engine.messages(with: selection)) ?? []
         } else {
