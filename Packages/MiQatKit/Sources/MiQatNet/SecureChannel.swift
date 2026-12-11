@@ -6,6 +6,7 @@ import MiQatCrypto
 public enum ChannelError: Error, Equatable {
     case badHello
     case untrustedDevice
+    case notAdmitted
 }
 
 /// Sent inside the Noise handshake payloads: who the static key belongs to.
@@ -13,6 +14,8 @@ struct PeerHello: Codable, Sendable {
     var identityKey: Data
     var deviceCertificate: Data
     var displayName: String
+    /// From the invite I was given; only a Mac that doesn't know me yet looks at it.
+    var introduction: Introduction?
 }
 
 /// A Noise IK session over a framed TCP connection.
@@ -24,6 +27,8 @@ public actor SecureChannel {
     public nonisolated let remoteIdentity: IdentityKey
     public nonisolated let remoteDeviceKey: Data
     public nonisolated let remoteName: String
+    /// The introduction the remote Mac showed, if any. Checking it is up to the caller.
+    public nonisolated let remoteIntroduction: Introduction?
     /// Whether this Mac opened the channel.
     public nonisolated let isInitiator: Bool
 
@@ -35,13 +40,15 @@ public actor SecureChannel {
         self.remoteIdentity = IdentityKey(rawValue: hello.identityKey)
         self.remoteDeviceKey = deviceKey
         self.remoteName = hello.displayName
+        self.remoteIntroduction = hello.introduction
     }
 
-    static func hello(for account: LocalAccount) throws -> Data {
+    static func hello(for account: LocalAccount, introduction: Introduction? = nil) throws -> Data {
         try JSONEncoder().encode(PeerHello(
             identityKey: account.identity.publicKey.rawValue,
             deviceCertificate: try account.device.certificate(signedBy: account.identity),
-            displayName: account.displayName
+            displayName: String(account.displayName.prefix(64)),
+            introduction: introduction
         ))
     }
 
@@ -57,25 +64,31 @@ public actor SecureChannel {
 
     /// Opens a session to a Mac whose device key we know (from an invite).
     public static func initiate(over connection: FramedConnection, account: LocalAccount,
-                                remoteDeviceKey: Data) async throws -> SecureChannel {
+                                remoteDeviceKey: Data, introduction: Introduction? = nil) async throws -> SecureChannel {
         var noise = try NoiseIK(
             role: .initiator, prologue: prologue,
             localStatic: account.device.agreementKey,
             remoteStatic: .init(rawRepresentation: remoteDeviceKey)
         )
-        try await connection.send(try noise.writeMessage(try hello(for: account)))
+        try await connection.send(try noise.writeMessage(try hello(for: account, introduction: introduction)))
         let reply = try noise.readMessage(try await connection.receive())
         let hello = try verify(reply, deviceKey: remoteDeviceKey)
         return SecureChannel(connection: connection, transport: try noise.transport(), hello: hello,
                              deviceKey: remoteDeviceKey, isInitiator: true)
     }
 
-    /// Answers a session opened by another Mac. The caller decides whether the identity is a contact.
-    public static func accept(over connection: FramedConnection, account: LocalAccount) async throws -> SecureChannel {
+    /// Answers a session opened by another Mac. `admit` decides, before I say anything about
+    /// myself, whether that identity (with the introduction it showed) may talk to me.
+    public static func accept(over connection: FramedConnection, account: LocalAccount,
+                              admit: @Sendable (IdentityKey, Introduction?) async -> Bool = { _, _ in true })
+        async throws -> SecureChannel {
         var noise = try NoiseIK(role: .responder, prologue: prologue, localStatic: account.device.agreementKey)
         let payload = try noise.readMessage(try await connection.receive())
         guard let deviceKey = noise.remoteStatic?.rawRepresentation else { throw ChannelError.badHello }
         let hello = try verify(payload, deviceKey: deviceKey)
+        guard await admit(IdentityKey(rawValue: hello.identityKey), hello.introduction) else {
+            throw ChannelError.notAdmitted
+        }
         try await connection.send(try noise.writeMessage(try Self.hello(for: account)))
         return SecureChannel(connection: connection, transport: try noise.transport(), hello: hello,
                              deviceKey: deviceKey, isInitiator: false)

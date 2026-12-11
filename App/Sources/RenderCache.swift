@@ -39,10 +39,16 @@ enum RenderCache {
     static func markdown(_ text: String) -> AttributedString {
         let key = text as NSString
         if let hit = markdownCache.object(forKey: key) { return hit.value }
-        let value = (try? AttributedString(
+        var value = (try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(text)
+        // Links from other people stay clickable only if they are web or mail links that go where they say.
+        let unsafe = value.runs.compactMap { run -> Range<AttributedString.Index>? in
+            guard let url = run.link else { return nil }
+            return MessageMarkup.isSafeLink(url, shownAs: String(value[run.range].characters)) ? nil : run.range
+        }
+        for range in unsafe { value[range].link = nil }
         markdownCache.setObject(Box(value), forKey: key)
         return value
     }
