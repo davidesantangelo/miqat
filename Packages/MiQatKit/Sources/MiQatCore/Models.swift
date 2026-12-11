@@ -43,20 +43,39 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     }
 }
 
+public struct Reaction: Hashable, Sendable, Codable {
+    public let emoji: String
+    public let sender: IdentityKey
+
+    public init(emoji: String, sender: IdentityKey) {
+        self.emoji = emoji
+        self.sender = sender
+    }
+}
+
 public struct Message: Identifiable, Hashable, Sendable, Codable {
     public enum Direction: String, Sendable, Codable { case outgoing, incoming }
+    /// For outgoing messages: pending until acked, then delivered, then read (if the peer sends receipts).
     public enum Status: String, Sendable, Codable { case pending, delivered, read, viaRelay }
 
     public let id: UUID
     public let contact: IdentityKey
     public let direction: Direction
-    public let text: String
+    public var text: String
     public let sentAt: Date
     public let lamport: UInt64
     public var status: Status
+    public var replyTo: UUID?
+    public var editedAt: Date?
+    public var isDeleted: Bool
+    /// Incoming messages not yet seen by the user.
+    public var isUnread: Bool
+    public var reactions: [Reaction]
 
     public init(id: UUID = UUID(), contact: IdentityKey, direction: Direction, text: String,
-                sentAt: Date = .now, lamport: UInt64, status: Status = .pending) {
+                sentAt: Date = .now, lamport: UInt64, status: Status = .pending,
+                replyTo: UUID? = nil, editedAt: Date? = nil, isDeleted: Bool = false,
+                isUnread: Bool = false, reactions: [Reaction] = []) {
         self.id = id
         self.contact = contact
         self.direction = direction
@@ -64,6 +83,42 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
         self.sentAt = sentAt
         self.lamport = lamport
         self.status = status
+        self.replyTo = replyTo
+        self.editedAt = editedAt
+        self.isDeleted = isDeleted
+        self.isUnread = isUnread
+        self.reactions = reactions
+    }
+
+    /// Adds the sender's reaction, or removes it if it is already there.
+    public mutating func toggleReaction(_ emoji: String, from sender: IdentityKey) -> Bool {
+        if let i = reactions.firstIndex(of: Reaction(emoji: emoji, sender: sender)) {
+            reactions.remove(at: i)
+            return false
+        }
+        reactions.append(Reaction(emoji: emoji, sender: sender))
+        return true
+    }
+
+    public mutating func setReaction(_ emoji: String, from sender: IdentityKey, added: Bool) {
+        let reaction = Reaction(emoji: emoji, sender: sender)
+        reactions.removeAll { $0 == reaction }
+        if added { reactions.append(reaction) }
+    }
+}
+
+/// A control frame waiting to be delivered to a contact (reaction, edit, delete, read receipt).
+public struct OutboxItem: Identifiable, Hashable, Sendable, Codable {
+    public let id: UUID
+    public let contact: IdentityKey
+    public let payload: Data
+    public let createdAt: Date
+
+    public init(id: UUID, contact: IdentityKey, payload: Data, createdAt: Date = .now) {
+        self.id = id
+        self.contact = contact
+        self.payload = payload
+        self.createdAt = createdAt
     }
 }
 

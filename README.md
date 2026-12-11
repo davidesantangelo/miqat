@@ -20,7 +20,7 @@ Every Mac is both client and server; the first contact is made by exchanging an 
 | `MiQatCore` | Models: contacts, messages, endpoints, Lamport clock |
 | `MiQatCrypto` | Identity derived from the recovery key, device keys, fingerprints (Noise and HPKE coming) |
 | `MiQatNet` | Listener, Bonjour, PCP/NAT-PMP/UPnP port mapping |
-| `MiQatStore` | Persistence (in memory for now, GRDB in M3) |
+| `MiQatStore` | SQLite persistence through GRDB, outbox, FTS5 search |
 | `MiQatEngine` | Delivery, retries, sync, address gossip |
 
 ## Development
@@ -42,8 +42,8 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 | Milestone | Goal |
 | --- | --- |
 | M0 ✅ | Foundations: package, app skeleton, CI |
-| M1 | Identity and invites: 24-word recovery key, Keychain, signed invite link and QR, onboarding |
-| M2 | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
+| M1 ✅ | Identity and invites: 24-word recovery key, Keychain, signed invite link and QR, onboarding |
+| M2 ✅ | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
 | M3 | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
 | M4 | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
 | M5 | Group chats: signed membership chain, fan-out delivery, mentions (up to 50 members) |
@@ -52,4 +52,4 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 
 ## Status
 
-Milestone M1 in progress: identity, recovery key and invites. Messages are not sent over the network yet.
+Two Macs on the same network can chat end to end encrypted (M2). M3 adds persistence, replies, reactions, edits, read receipts and search. Internet reachability (M4) is next.

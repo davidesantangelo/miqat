@@ -11,10 +11,14 @@ public enum EngineEvent: Sendable {
     case presenceChanged(IdentityKey, online: Bool)
 }
 
-/// What travels inside a secure channel.
+/// What travels inside a secure channel. Every frame except `ack` carries an id the receiver acks.
 enum WireFrame: Codable, Sendable {
     case message(WireMessage)
     case ack([UUID])
+    case read(op: UUID, ids: [UUID])
+    case reaction(op: UUID, message: UUID, emoji: String, added: Bool)
+    case edit(op: UUID, message: UUID, text: String, editedAt: Date)
+    case delete(op: UUID, message: UUID)
 }
 
 struct WireMessage: Codable, Sendable {
@@ -22,6 +26,7 @@ struct WireMessage: Codable, Sendable {
     var text: String
     var sentAt: Date
     var lamport: UInt64
+    var replyTo: UUID?
 }
 
 /// Orchestrates connections, delivery, retries and acks. The UI talks only to this.
@@ -37,6 +42,8 @@ public actor Engine {
     private var retryDelay: [IdentityKey: Duration] = [:]
     static let maxRetryDelay: Duration = .seconds(60)
     public private(set) var listeningPort: UInt16?
+    /// Whether to tell contacts when their messages have been read.
+    public var sendsReadReceipts = true
 
     public nonisolated let events: AsyncStream<EngineEvent>
     private let sink: AsyncStream<EngineEvent>.Continuation
@@ -122,8 +129,9 @@ public actor Engine {
 
     /// Stores the message and sends it now if the contact is connected, otherwise on the next connection.
     @discardableResult
-    public func send(_ text: String, to contact: IdentityKey) async throws -> Message {
-        let message = Message(contact: contact, direction: .outgoing, text: text, lamport: clock.tick())
+    public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil) async throws -> Message {
+        let message = Message(contact: contact, direction: .outgoing, text: text, lamport: clock.tick(),
+                              replyTo: replyTo)
         try await store.save(message)
         sink.yield(.messagesChanged(contact))
         if let channel = channels[contact] {
@@ -132,6 +140,79 @@ public actor Engine {
             Task { await self.connect(to: contact) }
         }
         return message
+    }
+
+    public func setSendsReadReceipts(_ value: Bool) { sendsReadReceipts = value }
+
+    public func unreadCounts() async throws -> [IdentityKey: Int] { try await store.unreadCounts() }
+
+    public func search(_ query: String) async throws -> [Message] { try await store.search(query) }
+
+    public func message(id: UUID) async throws -> Message? { try await store.message(id: id) }
+
+    /// Toggles my reaction on a message and tells the contact.
+    public func toggleReaction(_ emoji: String, on messageID: UUID) async throws {
+        guard let me = account?.identity.publicKey,
+              var message = try await store.message(id: messageID), !message.isDeleted else { return }
+        let added = message.toggleReaction(emoji, from: me)
+        try await store.save(message)
+        sink.yield(.messagesChanged(message.contact))
+        let op = UUID()
+        try await enqueue(.reaction(op: op, message: messageID, emoji: emoji, added: added), id: op, to: message.contact)
+    }
+
+    /// Edits one of my messages, here and on the contact's Mac.
+    public func edit(_ messageID: UUID, text: String) async throws {
+        guard var message = try await store.message(id: messageID),
+              message.direction == .outgoing, !message.isDeleted else { return }
+        message.text = text
+        message.editedAt = .now
+        try await store.save(message)
+        sink.yield(.messagesChanged(message.contact))
+        let op = UUID()
+        try await enqueue(.edit(op: op, message: messageID, text: text, editedAt: message.editedAt!),
+                          id: op, to: message.contact)
+    }
+
+    /// Deletes a message. Mine are deleted for everyone; theirs only here.
+    public func delete(_ messageID: UUID) async throws {
+        guard var message = try await store.message(id: messageID), !message.isDeleted else { return }
+        message.isDeleted = true
+        message.text = ""
+        message.reactions = []
+        message.isUnread = false
+        try await store.save(message)
+        sink.yield(.messagesChanged(message.contact))
+        if message.direction == .outgoing {
+            let op = UUID()
+            try await enqueue(.delete(op: op, message: messageID), id: op, to: message.contact)
+        }
+    }
+
+    /// Marks a chat as read and, if enabled, sends a read receipt.
+    public func markRead(_ contact: IdentityKey) async throws {
+        let unread = try await store.messages(with: contact).filter { $0.isUnread }
+        guard !unread.isEmpty else { return }
+        for var message in unread {
+            message.isUnread = false
+            try await store.save(message)
+        }
+        sink.yield(.messagesChanged(contact))
+        if sendsReadReceipts {
+            let op = UUID()
+            try await enqueue(.read(op: op, ids: unread.map(\.id)), id: op, to: contact)
+        }
+    }
+
+    /// Stores a control frame in the outbox and sends it now if possible.
+    private func enqueue(_ frame: WireFrame, id: UUID, to contact: IdentityKey) async throws {
+        let payload = Self.encode(frame)
+        try await store.enqueue(OutboxItem(id: id, contact: contact, payload: payload))
+        if let channel = channels[contact] {
+            try? await channel.send(payload)
+        } else {
+            Task { await self.connect(to: contact) }
+        }
     }
 
     // MARK: Connections
@@ -179,8 +260,9 @@ public actor Engine {
 
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
     private func scheduleRetry(for id: IdentityKey) async {
-        guard let messages = try? await store.messages(with: id),
-              messages.contains(where: { $0.direction == .outgoing && $0.status == .pending })
+        let messages = (try? await store.messages(with: id)) ?? []
+        let outbox = (try? await store.outbox(for: id)) ?? []
+        guard !outbox.isEmpty || messages.contains(where: { $0.direction == .outgoing && $0.status == .pending })
         else { return }
         let delay = retryDelay[id] ?? .seconds(1)
         retryDelay[id] = min(delay * 2, Self.maxRetryDelay)
@@ -257,28 +339,74 @@ public actor Engine {
         switch frame {
         case .message(let wire):
             clock.observe(wire.lamport)
-            let message = Message(id: wire.id, contact: contact, direction: .incoming, text: wire.text,
-                                  sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered)
-            try? await store.save(message)
+            // A resend of a message we already have keeps its local state (read, reactions).
+            if (try? await store.message(id: wire.id)) == nil {
+                let message = Message(id: wire.id, contact: contact, direction: .incoming, text: wire.text,
+                                      sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
+                                      replyTo: wire.replyTo, isUnread: true)
+                try? await store.save(message)
+            }
             try? await channel.send(Self.encode(.ack([wire.id])))
-            sink.yield(.messagesChanged(contact))
+
         case .ack(let ids):
-            let acked = Set(ids)
-            guard let messages = try? await store.messages(with: contact) else { return }
-            for var message in messages where acked.contains(message.id) && message.direction == .outgoing
-                && message.status == .pending {
+            try? await store.removeOutbox(ids: ids)
+            for id in ids {
+                guard var message = try? await store.message(id: id),
+                      message.contact == contact, message.direction == .outgoing, message.status == .pending
+                else { continue }
                 message.status = .delivered
                 try? await store.save(message)
             }
-            sink.yield(.messagesChanged(contact))
+
+        case .read(let op, let ids):
+            for id in ids {
+                guard var message = try? await store.message(id: id),
+                      message.contact == contact, message.direction == .outgoing else { continue }
+                message.status = .read
+                try? await store.save(message)
+            }
+            try? await channel.send(Self.encode(.ack([op])))
+
+        case .reaction(let op, let messageID, let emoji, let added):
+            if var message = try? await store.message(id: messageID), message.contact == contact {
+                message.setReaction(emoji, from: contact, added: added)
+                try? await store.save(message)
+            }
+            try? await channel.send(Self.encode(.ack([op])))
+
+        case .edit(let op, let messageID, let text, let editedAt):
+            // Only the author can edit: the message must have come from this contact.
+            if var message = try? await store.message(id: messageID),
+               message.contact == contact, message.direction == .incoming, !message.isDeleted {
+                message.text = text
+                message.editedAt = editedAt
+                try? await store.save(message)
+            }
+            try? await channel.send(Self.encode(.ack([op])))
+
+        case .delete(let op, let messageID):
+            if var message = try? await store.message(id: messageID),
+               message.contact == contact, message.direction == .incoming {
+                message.isDeleted = true
+                message.text = ""
+                message.reactions = []
+                message.isUnread = false
+                try? await store.save(message)
+            }
+            try? await channel.send(Self.encode(.ack([op])))
         }
+        sink.yield(.messagesChanged(contact))
     }
 
     private func flushPending(to contact: IdentityKey) async {
         guard let channel = channels[contact],
               let messages = try? await store.messages(with: contact) else { return }
-        for message in messages where message.direction == .outgoing && message.status == .pending {
+        for message in messages where message.direction == .outgoing && message.status == .pending
+            && !message.isDeleted {
             try? await channel.send(Self.encode(.message(WireMessage(message))))
+        }
+        for item in (try? await store.outbox(for: contact)) ?? [] {
+            try? await channel.send(item.payload)
         }
     }
 
@@ -289,7 +417,8 @@ public actor Engine {
 
 extension WireMessage {
     init(_ message: Message) {
-        self.init(id: message.id, text: message.text, sentAt: message.sentAt, lamport: message.lamport)
+        self.init(id: message.id, text: message.text, sentAt: message.sentAt, lamport: message.lamport,
+                  replyTo: message.replyTo)
     }
 }
 
