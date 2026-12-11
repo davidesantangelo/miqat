@@ -132,6 +132,13 @@ public final class SQLiteStore: MessageStore, Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("v9-introductions") { db in
+            try db.execute(sql: """
+                ALTER TABLE contact ADD COLUMN introduction TEXT;
+                CREATE INDEX message_attachment_id ON message(json_extract(attachment, '$.id'))
+                    WHERE attachment IS NOT NULL;
+                """)
+        }
         return migrator
     }
 
@@ -165,18 +172,20 @@ public final class SQLiteStore: MessageStore, Sendable {
             let merged = existing?.merged(with: contact) ?? contact
             try db.execute(sql: """
                 INSERT OR REPLACE INTO contact
-                    (id, displayName, endpoints, deviceKeys, isVerified, addressSequence, isGroupOnly, prekeys)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, displayName, endpoints, deviceKeys, isVerified, addressSequence, isGroupOnly, prekeys,
+                     introduction)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [merged.id.rawValue, merged.displayName, try Self.json(merged.endpoints),
                                  try Self.json(merged.deviceKeys), merged.isVerified,
                                  Int64(bitPattern: merged.addressSequence), merged.isGroupOnly,
-                                 try Self.json(merged.prekeys)])
+                                 try Self.json(merged.prekeys), try merged.introduction.map { try Self.json($0) }])
             try Self.log(.contact, StoreChange.key(merged.id), in: db)
         }
     }
 
     private static func contact(_ row: Row) throws -> Contact {
         let sequence: Int64 = row["addressSequence"]
+        let introduction: String? = row["introduction"]
         return Contact(
             id: IdentityKey(rawValue: row["id"]),
             displayName: row["displayName"],
@@ -185,7 +194,8 @@ public final class SQLiteStore: MessageStore, Sendable {
             isVerified: row["isVerified"],
             addressSequence: UInt64(bitPattern: sequence),
             isGroupOnly: row["isGroupOnly"],
-            prekeys: try decode([SignedPrekey].self, row["prekeys"])
+            prekeys: try decode([SignedPrekey].self, row["prekeys"]),
+            introduction: try introduction.map { try decode(Introduction.self, $0) }
         )
     }
 
@@ -252,6 +262,14 @@ public final class SQLiteStore: MessageStore, Sendable {
             try db.execute(sql: "UPDATE message SET isUnread = 0 WHERE \(filter) AND isUnread = 1", arguments: [key])
             for id in ids { try Self.log(.message, id, in: db) }
             return ids.compactMap(UUID.init(uuidString:))
+        }
+    }
+
+    public func message(withAttachment id: UUID) async throws -> Message? {
+        try await queue.read { db in
+            try Row.fetchOne(db, sql: """
+                SELECT * FROM message WHERE attachment IS NOT NULL AND json_extract(attachment, '$.id') = ?
+                """, arguments: [id.uuidString]).map(Self.message)
         }
     }
 

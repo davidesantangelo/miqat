@@ -113,3 +113,11 @@ public struct LinkPreview: Codable, Hashable, Sendable {
             .replacingOccurrences(of: "&gt;", with: ">")
     }
 }
+
+extension LinkPreview {
+    /// A web link with short texts: safe to show and to open.
+    public var isSafe: Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        return title.count <= 200 && (summary?.count ?? 0) <= 300 && url.absoluteString.utf8.count <= 2048
+    }
+}

@@ -38,6 +38,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: MiQat
+        # Files MiQat writes (received attachments) get the quarantine flag, so Gatekeeper checks them.
+        LSFileQuarantineEnabled: true
         LSApplicationCategoryType: public.app-category.social-networking
         NSLocalNetworkUsageDescription: MiQat uses the local network to find your contacts on the same Wi-Fi.
         NSBonjourServices: [_miqat._tcp]

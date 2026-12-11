@@ -44,6 +44,8 @@ public protocol MessageStore: Sendable {
     func syncCursor(for device: Data) async throws -> UInt64
     func setSyncCursor(_ seq: UInt64, for device: Data) async throws
     func message(id: UUID) async throws -> Message?
+    /// The message that carries this attachment.
+    func message(withAttachment id: UUID) async throws -> Message?
     func save(_ message: Message) async throws
     func unreadCounts() async throws -> [IdentityKey: Int]
 
@@ -99,6 +101,7 @@ extension Contact {
         merged.addressSequence = Swift.max(addressSequence, newer.addressSequence)
         // Once there is a direct chat, the contact stays visible.
         merged.isGroupOnly = isGroupOnly && newer.isGroupOnly
+        merged.introduction = newer.introduction ?? introduction
         // One prekey per device: the newest.
         for prekey in newer.prekeys {
             if let i = merged.prekeys.firstIndex(where: { $0.deviceKey == prekey.deviceKey }) {
@@ -255,6 +258,10 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func message(id: UUID) -> Message? { storedMessages[id] }
+
+    public func message(withAttachment id: UUID) -> Message? {
+        storedMessages.values.first { $0.attachment?.id == id }
+    }
 
     public func save(_ message: Message) {
         storedMessages[message.id] = message

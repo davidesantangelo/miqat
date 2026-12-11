@@ -136,6 +136,12 @@ extension Engine {
     // MARK: Sending
 
     func serveFile(_ file: UUID, offset: UInt64, length: UInt64, over channel: SecureChannel) async {
+        // Only to someone I sent the file to: a contact can't fetch files by guessing or reusing ids.
+        guard let message = try? await store.message(withAttachment: file), message.direction == .outgoing,
+              !message.isDeleted, recipients(of: message).contains(channel.remoteIdentity) else {
+            try? await channel.send(Self.encode(.fileUnavailable(file: file)))
+            return
+        }
         let folder = attachmentsDirectory.appendingPathComponent(file.uuidString, isDirectory: true)
         guard let name = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
                 .first(where: { !$0.hasSuffix(".part") }),

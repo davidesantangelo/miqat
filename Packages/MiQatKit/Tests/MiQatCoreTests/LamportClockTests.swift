@@ -15,4 +15,12 @@ import Testing
         clock.observe(2)
         #expect(clock.value == 12)
     }
+
+    @Test func hostileValuesCannotOverflow() {
+        var clock = LamportClock()
+        clock.observe(.max)
+        #expect(clock.value == LamportClock.ceiling)
+        #expect(clock.tick() == LamportClock.ceiling)
+        #expect(Int64(exactly: clock.value) != nil)
+    }
 }

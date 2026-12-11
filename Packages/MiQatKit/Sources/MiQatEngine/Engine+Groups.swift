@@ -141,6 +141,8 @@ extension Engine {
 
     func receiveGroupMessage(_ wire: WireMessage, in group: UUID, from sender: IdentityKey) async -> Bool {
         guard let state = groupStates[group], state.isMember(sender) else { return false }
+        // Malformed: acked so the sender stops retrying, but dropped.
+        guard let wire = wire.checked else { return true }
         clock.observe(wire.lamport)
         if (try? await store.message(id: wire.id)) == nil {
             let message = Message(id: wire.id, contact: sender, group: group, direction: .incoming, text: wire.text,

@@ -20,6 +20,8 @@ public struct InvitePayload: Codable, Sendable, Equatable {
     public var endpoints: [Endpoint]
     public var expiresAt: Date
     public var nonce: Data
+    /// Lets the holder be accepted as a new contact while the invite is valid (see `Introduction`).
+    public var introductionToken: Data?
 }
 
 /// A signed invite, shared as `miqat://invite/<payload>.<signature>` or as a QR code.
@@ -41,6 +43,8 @@ public struct Invite: Sendable, Equatable {
         lifetime: TimeInterval = defaultLifetime,
         now: Date = .now
     ) throws -> Invite {
+        let expiresAt = Date(timeIntervalSince1970: (now.timeIntervalSince1970 + lifetime).rounded())
+        let nonce = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let payload = InvitePayload(
             version: currentVersion,
             identityKey: identity.publicKey.rawValue,
@@ -48,8 +52,9 @@ public struct Invite: Sendable, Equatable {
             deviceCertificate: try device.certificate(signedBy: identity),
             displayName: displayName,
             endpoints: endpoints,
-            expiresAt: Date(timeIntervalSince1970: (now.timeIntervalSince1970 + lifetime).rounded()),
-            nonce: SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+            expiresAt: expiresAt,
+            nonce: nonce,
+            introductionToken: Introduction.create(identity: identity, nonce: nonce, expires: expiresAt).token
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -100,7 +105,10 @@ public struct Invite: Sendable, Equatable {
             id: IdentityKey(rawValue: payload.identityKey),
             displayName: payload.displayName,
             endpoints: payload.endpoints,
-            deviceKeys: [payload.deviceKey]
+            deviceKeys: [payload.deviceKey],
+            introduction: payload.introductionToken.map {
+                Introduction(nonce: payload.nonce, expires: payload.expiresAt, token: $0)
+            }
         )
     }
 }
