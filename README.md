@@ -67,3 +67,18 @@ On launch, MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and 
 ## Performance
 
 MiQat is meant to stay small and fast: native SwiftUI, CryptoKit and SQLite, and no web views or embedded JavaScript. A chat loads its newest 60 messages and older pages only as you scroll up. Parsed Markdown and highlighted code are cached in an `NSCache` that the system can empty under memory pressure. Search uses an FTS5 index that shares each message's rowid, so status, read and reaction updates never rewrite the index. With nothing to send, the app does no polling. CI fails if a page of a 5,000-message chat takes more than 50 ms, or a search more than 100 ms.
+
+## Security
+
+- **Identity.** An Ed25519 key derived from the 24 recovery words. Each Mac has its own X25519 device key, certified by the identity. Keys stay in the Keychain and are never synced to iCloud.
+- **Live channels.** Noise IK (X25519, ChaCha20-Poly1305, SHA-256). Both sides prove their identity, every session has fresh keys, and a handshake that stalls is closed after 10 seconds.
+- **Who can reach you.** Your device key is visible on the local network, so knowing it is not enough. A Mac that isn't already a contact must also present an introduction from one of your invites: a MAC over the invite's nonce and expiry, keyed from your identity. It stops working when the invite expires. Strangers are turned away before your Mac says anything about you.
+- **Messages left with a friend.** These are HPKE envelopes signed by the sender and sealed to a weekly prekey that is deleted after three weeks. The friend can't read or alter them, and a later theft of the recipient's Mac can't open old ones.
+- **Untrusted input.** Every value received from the network is bounded: text size, attachment size and hash, Lamport times, reactions, devices and endpoints. Edits replayed from old envelopes never undo newer ones, and acks only clear the sender's own queue.
+- **Files and links.**
+  - An attachment is served only to the people it was sent to. It is shown only after its SHA-256 matches.
+  - Received files carry the macOS quarantine flag, so Gatekeeper checks them before they run.
+  - A link in a message stays clickable only if it is a web or mail link whose text doesn't name a different site. Link previews are made by the sender, so receivers never fetch anything.
+- **Sandbox.** The app runs in the macOS App Sandbox, with network access and user-selected files only.
+
+Not covered yet: the database is protected by the macOS account and FileVault, not by its own encryption. Group messages are protected by the pairwise channels, but there is no group ratchet yet.

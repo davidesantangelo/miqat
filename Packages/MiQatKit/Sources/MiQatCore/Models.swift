@@ -38,10 +38,13 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     public var isGroupOnly: Bool
     /// The newest signed prekey of each of the contact's devices, for sealing envelopes.
     public var prekeys: [SignedPrekey]
+    /// From the contact's invite: shown on my first handshake so the contact accepts me.
+    public var introduction: Introduction?
 
     public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
                 deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0,
-                isGroupOnly: Bool = false, prekeys: [SignedPrekey] = []) {
+                isGroupOnly: Bool = false, prekeys: [SignedPrekey] = [], introduction: Introduction? = nil) {
+        self.introduction = introduction
         self.isGroupOnly = isGroupOnly
         self.prekeys = prekeys
         self.id = id
@@ -152,14 +155,21 @@ public struct LamportClock: Sendable {
 
     /// Advance for a local event and return the new value.
     public mutating func tick() -> UInt64 {
-        value += 1
+        value = min(value + 1, Self.ceiling)
         return value
     }
 
+    /// The largest value a peer can push the clock to. Far beyond any real use, and small
+    /// enough that a hostile value can neither overflow the clock nor SQLite's signed integers.
+    public static let ceiling: UInt64 = 1 << 52
+
     /// Merge a value received from a peer.
     public mutating func observe(_ remote: UInt64) {
-        value = max(value, remote) + 1
+        value = min(max(value, Self.bounded(remote)) + 1, Self.ceiling)
     }
+
+    /// A peer's value, capped at the ceiling.
+    public static func bounded(_ remote: UInt64) -> UInt64 { min(remote, ceiling) }
 }
 
 extension Message.Status {

@@ -375,7 +375,8 @@ public actor Engine {
         // address doesn't hold up a live one. Only one handshake runs: two finished handshakes
         // would leave the other Mac holding the channel this one throws away.
         let keys = Array(contact.deviceKeys.prefix(4))
-        if let channel = await dial(targets, keys: keys, expecting: id, account: account) {
+        if let channel = await dial(targets, keys: keys, expecting: id, account: account,
+                                   introduction: contact.introduction) {
             await register(channel)
             return
         }
@@ -385,7 +386,7 @@ public actor Engine {
     /// Finds the first address that accepts a TCP connection, then runs the handshake there with
     /// each device key. Other addresses are tried one by one only if that fails.
     private func dial(_ targets: [() -> FramedConnection], keys: [Data], expecting id: IdentityKey,
-                      account: LocalAccount) async -> SecureChannel? {
+                      account: LocalAccount, introduction: Introduction?) async -> SecureChannel? {
         let probes = targets.map { $0() }
         guard let first = await Self.firstReady(probes) else { return nil }
         let order = [first] + targets.indices.filter { $0 != first }
@@ -401,7 +402,7 @@ public actor Engine {
                 do {
                     let channel = try await Self.withDeadline(on: connection) {
                         try await SecureChannel.initiate(over: connection, account: account,
-                                                         remoteDeviceKey: deviceKey)
+                                                         remoteDeviceKey: deviceKey, introduction: introduction)
                     }
                     guard channel.remoteIdentity == id else { channel.close(); continue }
                     return channel
@@ -465,7 +466,9 @@ public actor Engine {
         do {
             try await connection.start()
             let channel = try await Self.withDeadline(on: connection) {
-                try await SecureChannel.accept(over: connection, account: account)
+                try await SecureChannel.accept(over: connection, account: account) { id, introduction in
+                    await self.admits(id, introduction: introduction)
+                }
             }
             let id = channel.remoteIdentity
             // My own identity on another device is a sibling Mac; the same device is a loop.
@@ -477,9 +480,9 @@ public actor Engine {
                 return
             }
 
-            // A peer that completed the handshake holds our invite: add or update it as a contact.
+            // Admitted above: a contact, or a stranger with an introduction from my invite.
             let existing = try await store.contacts().first(where: { $0.id == id })
-            var contact = existing ?? Contact(id: id, displayName: channel.remoteName)
+            var contact = existing ?? Contact(id: id, displayName: String(channel.remoteName.prefix(64)))
             if !contact.deviceKeys.contains(channel.remoteDeviceKey) {
                 contact.deviceKeys.append(channel.remoteDeviceKey)
             }
@@ -491,6 +494,15 @@ public actor Engine {
         } catch {
             connection.cancel()
         }
+    }
+
+    /// My own Macs and my contacts get in; a stranger only with an introduction from my invite.
+    /// My device key is no secret (Bonjour shows it on the LAN), so the handshake alone isn't enough.
+    func admits(_ id: IdentityKey, introduction: Introduction?) async -> Bool {
+        guard let account else { return false }
+        if id == account.identity.publicKey { return true }
+        if (try? await store.contacts().contains(where: { $0.id == id })) == true { return true }
+        return introduction?.isValid(for: account.identity) ?? false
     }
 
     func updateNearby(_ peers: [PeerBrowser.Peer]) async {
@@ -573,7 +585,8 @@ public actor Engine {
         // Frames opened from an envelope get their acks through the outbox instead of the channel.
         guard channel != nil || frame.canTravelByPostino else { return }
         switch frame {
-        case .message(let wire):
+        case .message(let received):
+            guard let wire = received.checked else { return }
             clock.observe(wire.lamport)
             // A resend of a message we already have keeps its local state (read, reactions).
             if (try? await store.message(id: wire.id)) == nil {
@@ -588,10 +601,11 @@ public actor Engine {
             await acknowledge([wire.id], to: contact, over: channel)
 
         case .ack(let ids):
-            let acked = Set(ids)
-            let groupMessages = Set(((try? await store.outbox(for: contact)) ?? [])
-                .filter { acked.contains($0.id) }.compactMap(\.message))
-            try? await store.removeOutbox(ids: ids)
+            let acked = Set(ids.prefix(1000))
+            // A contact can only clear what was queued for it.
+            let mine = ((try? await store.outbox(for: contact)) ?? []).filter { acked.contains($0.id) }
+            let groupMessages = Set(mine.compactMap(\.message))
+            try? await store.removeOutbox(ids: mine.map(\.id))
             await markDeliveredIfComplete(groupMessages)
             await relayAcknowledged(ids)
             await deliveryAcknowledged(ids)
@@ -614,7 +628,8 @@ public actor Engine {
             await acknowledge([op], to: contact, over: channel)
 
         case .reaction(let op, let messageID, let emoji, let added):
-            if var message = try? await store.message(id: messageID), mayReact(contact, to: message) {
+            if emoji.count <= 4, emoji.utf8.count <= 32,
+               var message = try? await store.message(id: messageID), mayReact(contact, to: message) {
                 message.setReaction(emoji, from: contact, added: added)
                 try? await store.save(message)
             }
@@ -623,7 +638,10 @@ public actor Engine {
         case .edit(let op, let messageID, let text, let editedAt):
             // Only the author can edit: the message must have come from this contact.
             if var message = try? await store.message(id: messageID),
-               message.contact == contact, message.direction == .incoming, !message.isDeleted {
+               message.contact == contact, message.direction == .incoming, !message.isDeleted,
+               text.utf8.count <= WireMessage.maxText,
+               // An old edit replayed (a postino can hold one for days) never undoes a newer one.
+               editedAt >= (message.editedAt ?? message.sentAt) {
                 message.text = text
                 message.editedAt = editedAt
                 try? await store.save(message)
@@ -660,7 +678,7 @@ public actor Engine {
             await receiveChunk(of: file, offset: offset, data: data, from: contact)
             return
         case .fileUnavailable(let file):
-            downloads[file] = nil
+            if downloads[file]?.peer == contact { downloads[file] = nil }
             return
         case .prekey(let prekey):
             await receivePrekey(prekey, from: contact)
@@ -680,7 +698,7 @@ public actor Engine {
             if let channel { await openDelivered(envelopes, op: op, from: contact, over: channel) }
             return
         case .devices(let keys, let endpoints):
-            await rememberSiblings(keys, endpoints: endpoints)
+            await rememberSiblings(Array(keys.filter { $0.count == 32 }.prefix(8)), endpoints: Array(endpoints.prefix(8)))
             return
         case .syncRequest(let after):
             guard contact == account?.identity.publicKey else { return }
@@ -720,6 +738,22 @@ public actor Engine {
 }
 
 extension WireMessage {
+    static let maxText = 60_000
+
+    /// The message as received, or nil if a field is out of bounds. Bounds the Lamport time and
+    /// drops a link preview that isn't a web link, so a click can't open a local file or app.
+    var checked: WireMessage? {
+        guard text.utf8.count <= Self.maxText else { return nil }
+        if let attachment {
+            guard attachment.size <= Attachment.maxSize, attachment.sha256.count == 32,
+                  attachment.name.utf8.count <= 1024, attachment.type.utf8.count <= 256 else { return nil }
+        }
+        var copy = self
+        copy.lamport = LamportClock.bounded(lamport)
+        if let preview, !preview.isSafe { copy.preview = nil }
+        return copy
+    }
+
     init(_ message: Message) {
         self.init(id: message.id, text: message.text, sentAt: message.sentAt, lamport: message.lamport,
                   replyTo: message.replyTo, attachment: message.attachment?.announced, preview: message.linkPreview)
