@@ -15,6 +15,11 @@ struct MiQatApp: App {
         }
         .windowToolbarStyle(.unified)
 
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
+
         MenuBarExtra("MiQat", systemImage: "bubble.left.and.bubble.right") {
             Button("Open MiQat") { NSApp.activate() }
             Divider()
