@@ -21,7 +21,7 @@ import Testing
         return false
     }
 
-    @Test func friendDeliversWhileSenderIsOffline() async throws {
+    @Test(.timeLimit(.minutes(1))) func friendDeliversWhileSenderIsOffline() async throws {
         let alice = try account("Alice"), bob = try account("Bob"), paul = try account("Paul")
         let aliceStore = try SQLiteStore.inMemory()
         let aliceEngine = Engine(store: aliceStore)
@@ -70,7 +70,7 @@ import Testing
 
     /// After Alice and Bob have met once, Alice holds Bob's signed prekey; a message left with Paul
     /// is sealed to that prekey and Bob opens it with the private prekey kept in his store.
-    @Test func envelopesAreSealedToPrekeys() async throws {
+    @Test(.timeLimit(.minutes(1))) func envelopesAreSealedToPrekeys() async throws {
         let alice = try account("Alice"), bob = try account("Bob"), paul = try account("Paul")
         let aliceStore = try SQLiteStore.inMemory(), bobStore = try SQLiteStore.inMemory()
         let aliceEngine = Engine(store: aliceStore)
@@ -112,7 +112,8 @@ import Testing
         await aliceEngine.stop()
 
         let bobAgain = Engine(store: bobStore)
-        try await bobAgain.start(account: bob, port: bobPort, bonjour: false, portMapping: false)
+        // Any port: Bob dials Paul himself, and reusing a just-closed port can leave the listener waiting.
+        try await bobAgain.start(account: bob, bonjour: false, portMapping: false)
         defer { Task { await bobAgain.stop() } }
         await bobAgain.connect(to: paul.identity.publicKey)
         let received = try await eventually {
