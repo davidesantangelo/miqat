@@ -170,6 +170,15 @@ extension WireFrame {
 extension Engine {
     /// Makes a new prekey once a week and forgets private prekeys older than three weeks.
     func currentPrekey() async -> SignedPrekey? {
+        if let prekeyTask { return await prekeyTask.value }
+        let task = Task { await self.makeCurrentPrekey() }
+        prekeyTask = task
+        let prekey = await task.value
+        prekeyTask = nil
+        return prekey
+    }
+
+    private func makeCurrentPrekey() async -> SignedPrekey? {
         guard let account else { return nil }
         let now = Date.now
         let mine = (try? await store.myPrekeys()) ?? []

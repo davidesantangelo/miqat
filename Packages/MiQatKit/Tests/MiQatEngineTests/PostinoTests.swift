@@ -75,7 +75,8 @@ import Testing
         let aliceStore = try SQLiteStore.inMemory(), bobStore = try SQLiteStore.inMemory()
         let aliceEngine = Engine(store: aliceStore)
         let bobEngine = Engine(store: bobStore)
-        let paulEngine = Engine(store: try SQLiteStore.inMemory())
+        let paulStore = try SQLiteStore.inMemory()
+        let paulEngine = Engine(store: paulStore)
         defer { Task { await aliceEngine.stop(); await bobEngine.stop(); await paulEngine.stop() } }
 
         let paulPort = try await paulEngine.start(account: paul, bonjour: false, portMapping: false)
@@ -99,7 +100,8 @@ import Testing
         })
         let prekey = try #require(try await aliceStore.contacts().first { $0.id == bob.identity.publicKey }?.prekeys.first)
         #expect(prekey.isValid(for: bob.identity.publicKey))
-        #expect(try await bobStore.myPrekeys().map(\.publicKey) == [prekey.publicKey])
+        let bobPrekeys = try await bobStore.myPrekeys().map(\.publicKey)
+        #expect(bobPrekeys == [prekey.publicKey], "Bob keeps \(bobPrekeys.count) prekeys")
         #expect(try await eventually { await aliceEngine.onlineContacts.contains(paul.identity.publicKey) })
 
         // Bob goes away; the message travels by Paul, sealed to the prekey.
@@ -113,8 +115,11 @@ import Testing
         try await bobAgain.start(account: bob, port: bobPort, bonjour: false, portMapping: false)
         defer { Task { await bobAgain.stop() } }
         await bobAgain.connect(to: paul.identity.publicKey)
-        #expect(try await eventually {
+        let received = try await eventually {
             try await bobAgain.messages(with: alice.identity.publicKey).contains { $0.id == sent.id }
-        })
+        }
+        let held = try await paulStore.heldRelays(for: bob.identity.publicKey, now: .now).count
+        let online = await bobAgain.onlineContacts.contains(paul.identity.publicKey)
+        #expect(received, "Paul still holds \(held) envelopes; Bob online with Paul: \(online)")
     }
 }

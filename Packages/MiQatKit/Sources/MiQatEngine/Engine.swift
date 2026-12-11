@@ -78,6 +78,8 @@ public actor Engine {
     var deposited: Set<UUID> = []
     var depositOps: [UUID: UUID] = [:]
     var deliveryOps: [UUID: UUID] = [:]
+    /// The prekey being made, so that channels opening at once share one new prekey.
+    var prekeyTask: Task<SignedPrekey?, Never>?
     var pendingAcks: [IdentityKey: [UUID]] = [:]
     private var connecting: Set<IdentityKey> = []
     private var nearby: [IdentityKey: NWEndpoint] = [:]
