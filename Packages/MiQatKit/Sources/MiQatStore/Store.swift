@@ -13,6 +13,20 @@ public protocol MessageStore: Sendable {
     func pendingMessages(to contact: IdentityKey) async throws -> [Message]
     /// Clears the unread flag of a chat and returns the ids that were unread.
     func markAllRead(with contact: IdentityKey) async throws -> [UUID]
+
+    func messages(inGroup group: UUID, limit: Int, before: Message?) async throws -> [Message]
+    func markAllRead(inGroup group: UUID) async throws -> [UUID]
+    func groupUnreadCounts() async throws -> [UUID: Int]
+    /// Each group's operation chain, encoded by the engine.
+    func groupChains() async throws -> [UUID: Data]
+    func saveGroupChain(_ chain: Data, for group: UUID) async throws
+    /// Outbox items still delivering a group message.
+    func outboxCount(forMessage message: UUID) async throws -> Int
+
+    /// Local changes in order, for syncing with my other Macs.
+    func changes(after seq: UInt64, limit: Int) async throws -> [StoreChange]
+    func syncCursor(for device: Data) async throws -> UInt64
+    func setSyncCursor(_ seq: UInt64, for device: Data) async throws
     func message(id: UUID) async throws -> Message?
     func save(_ message: Message) async throws
     func unreadCounts() async throws -> [IdentityKey: Int]
@@ -25,9 +39,40 @@ public protocol MessageStore: Sendable {
     func search(_ query: String) async throws -> [Message]
 }
 
+/// One entry of the change log: something that was saved, newest last.
+public struct StoreChange: Sendable, Hashable {
+    public enum Kind: String, Sendable { case message = "m", contact = "c", group = "g" }
+    public let seq: UInt64
+    public let kind: Kind
+    /// Message or group UUID string, or the contact's identity key in hex.
+    public let key: String
+
+    public init(seq: UInt64, kind: Kind, key: String) {
+        self.seq = seq
+        self.kind = kind
+        self.key = key
+    }
+
+    public static func key(_ id: IdentityKey) -> String {
+        id.rawValue.map { String(format: "%02X", $0) }.joined()
+    }
+
+    public static func identity(fromKey key: String) -> IdentityKey? {
+        var bytes: [UInt8] = []
+        var index = key.startIndex
+        while index < key.endIndex {
+            let next = key.index(index, offsetBy: 2, limitedBy: key.endIndex) ?? key.endIndex
+            guard let byte = UInt8(key[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes.count == 32 ? IdentityKey(rawValue: Data(bytes)) : nil
+    }
+}
+
 extension Contact {
     /// Merges what a newer record knows into this contact.
-    func merged(with newer: Contact) -> Contact {
+    public func merged(with newer: Contact) -> Contact {
         var merged = self
         merged.displayName = newer.displayName.isEmpty ? displayName : newer.displayName
         merged.endpoints = newer.endpoints.isEmpty ? endpoints : newer.endpoints
@@ -36,6 +81,8 @@ extension Contact {
         }
         merged.isVerified = isVerified || newer.isVerified
         merged.addressSequence = Swift.max(addressSequence, newer.addressSequence)
+        // Once there is a direct chat, the contact stays visible.
+        merged.isGroupOnly = isGroupOnly && newer.isGroupOnly
         return merged
     }
 }
@@ -54,6 +101,24 @@ public actor InMemoryStore: MessageStore {
     private var storedContacts: [Contact] = []
     private var storedMessages: [UUID: Message] = [:]
     private var storedOutbox: [OutboxItem] = []
+    private var storedChains: [UUID: Data] = [:]
+    private var changeLog: [StoreChange] = []
+    private var nextSeq: UInt64 = 1
+    private var cursors: [Data: UInt64] = [:]
+
+    private func log(_ kind: StoreChange.Kind, _ key: String) {
+        changeLog.removeAll { $0.kind == kind && $0.key == key }
+        changeLog.append(StoreChange(seq: nextSeq, kind: kind, key: key))
+        nextSeq += 1
+    }
+
+    public func changes(after seq: UInt64, limit: Int) -> [StoreChange] {
+        Array(changeLog.filter { $0.seq > seq }.prefix(limit))
+    }
+
+    public func syncCursor(for device: Data) -> UInt64 { cursors[device] ?? 0 }
+
+    public func setSyncCursor(_ seq: UInt64, for device: Data) { cursors[device] = seq }
 
     public init(contacts: [Contact] = []) { self.storedContacts = contacts }
 
@@ -66,10 +131,11 @@ public actor InMemoryStore: MessageStore {
         } else {
             storedContacts.append(contact)
         }
+        log(.contact, StoreChange.key(contact.id))
     }
 
     public func messages(with contact: IdentityKey) -> [Message] {
-        storedMessages.values.filter { $0.contact == contact }
+        storedMessages.values.filter { $0.contact == contact && $0.group == nil }
             .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
     }
 
@@ -86,18 +152,61 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func markAllRead(with contact: IdentityKey) -> [UUID] {
-        let ids = storedMessages.values.filter { $0.contact == contact && $0.isUnread }.map(\.id)
-        for id in ids { storedMessages[id]?.isUnread = false }
+        let ids = storedMessages.values.filter { $0.contact == contact && $0.group == nil && $0.isUnread }.map(\.id)
+        for id in ids {
+            storedMessages[id]?.isUnread = false
+            log(.message, id.uuidString)
+        }
         return ids
+    }
+
+    public func messages(inGroup group: UUID, limit: Int, before: Message?) -> [Message] {
+        var all = storedMessages.values.filter { $0.group == group }
+            .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
+        if let before {
+            all = all.filter { ($0.lamport, $0.sentAt) < (before.lamport, before.sentAt) }
+        }
+        return Array(all.suffix(limit))
+    }
+
+    public func markAllRead(inGroup group: UUID) -> [UUID] {
+        let ids = storedMessages.values.filter { $0.group == group && $0.isUnread }.map(\.id)
+        for id in ids {
+            storedMessages[id]?.isUnread = false
+            log(.message, id.uuidString)
+        }
+        return ids
+    }
+
+    public func groupUnreadCounts() -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for message in storedMessages.values where message.isUnread && !message.isDeleted {
+            if let group = message.group { counts[group, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    public func groupChains() -> [UUID: Data] { storedChains }
+
+    public func saveGroupChain(_ chain: Data, for group: UUID) {
+        storedChains[group] = chain
+        log(.group, group.uuidString)
+    }
+
+    public func outboxCount(forMessage message: UUID) -> Int {
+        storedOutbox.filter { $0.message == message }.count
     }
 
     public func message(id: UUID) -> Message? { storedMessages[id] }
 
-    public func save(_ message: Message) { storedMessages[message.id] = message }
+    public func save(_ message: Message) {
+        storedMessages[message.id] = message
+        log(.message, message.id.uuidString)
+    }
 
     public func unreadCounts() -> [IdentityKey: Int] {
         var counts: [IdentityKey: Int] = [:]
-        for message in storedMessages.values where message.isUnread && !message.isDeleted {
+        for message in storedMessages.values where message.isUnread && !message.isDeleted && message.group == nil {
             counts[message.contact, default: 0] += 1
         }
         return counts

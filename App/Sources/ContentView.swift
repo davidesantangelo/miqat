@@ -1,20 +1,34 @@
 import MiQatCore
+import MiQatCrypto
 import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var showingInvite = false
     @State private var showingAddContact = false
+    @State private var showingNewGroup = false
 
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
             Group {
                 if model.searchText.isEmpty {
-                    List(model.contacts, selection: $model.selection) { contact in
-                        ContactRow(contact: contact, online: model.online.contains(contact.id),
-                                   unread: model.unread[contact.id] ?? 0)
-                            .tag(contact.id)
+                    List(selection: $model.selection) {
+                        if !model.groups.isEmpty {
+                            Section("Groups") {
+                                ForEach(model.groups) { group in
+                                    GroupRow(group: group, unread: model.groupUnread[group.id] ?? 0)
+                                        .tag(ChatID.group(group.id))
+                                }
+                            }
+                        }
+                        Section("Chats") {
+                            ForEach(model.visibleContacts) { contact in
+                                ContactRow(contact: contact, online: model.online.contains(contact.id),
+                                           unread: model.unread[contact.id] ?? 0)
+                                    .tag(ChatID.contact(contact.id))
+                            }
+                        }
                     }
                 } else {
                     SearchResultsList()
@@ -26,11 +40,17 @@ struct ContentView: View {
                 Menu("New", systemImage: "plus") {
                     Button("Invite someone…", systemImage: "qrcode") { showingInvite = true }
                     Button("Add contact from invite…", systemImage: "person.badge.plus") { showingAddContact = true }
+                    Divider()
+                    Button("New group…", systemImage: "person.3") { showingNewGroup = true }
+                        .disabled(model.visibleContacts.isEmpty)
                 }
             }
         } detail: {
-            if let contact = model.contacts.first(where: { $0.id == model.selection }) {
-                ChatView(contact: contact)
+            if let contact = model.selectedContact {
+                ChatView(chat: .contact(contact.id), title: contact.displayName,
+                         subtitle: model.online.contains(contact.id) ? "Connected" : "Offline")
+            } else if let group = model.selectedGroup {
+                ChatView(chat: .group(group.id), title: group.name, subtitle: groupSubtitle(group))
             } else {
                 ContentUnavailableView {
                     Label("No chat selected", systemImage: "bubble.left.and.bubble.right")
@@ -44,9 +64,16 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingInvite) { InviteSheet() }
         .sheet(isPresented: $showingAddContact) { AddContactSheet() }
+        .sheet(isPresented: $showingNewGroup) { NewGroupSheet() }
         .onChange(of: model.pendingInvite) { if model.pendingInvite != nil { showingAddContact = true } }
         .onChange(of: model.selection) { Task { await model.reload() } }
         .task { await model.reload() }
+    }
+
+    private func groupSubtitle(_ group: GroupState) -> String {
+        guard let me = model.myID, group.isMember(me) else { return "You're no longer a member" }
+        let online = group.memberIDs.filter { $0 != me && model.online.contains($0) }.count
+        return "\(group.members.count) members, \(online) online"
     }
 }
 
@@ -57,11 +84,12 @@ struct SearchResultsList: View {
         List(model.searchResults) { message in
             Button {
                 model.searchText = ""
-                model.selection = message.contact
+                model.selection = message.group.map(ChatID.group) ?? .contact(message.contact)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text(model.contactName(message.contact)).font(.headline)
+                        Text(message.group.flatMap { id in model.groups.first { $0.id == id }?.name }
+                             ?? model.contactName(message.contact)).font(.headline)
                         Spacer()
                         Text(message.sentAt, format: .dateTime.day().month().hour().minute())
                             .font(.caption).foregroundStyle(.secondary)
@@ -113,7 +141,10 @@ struct ContactRow: View {
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
-    let contact: Contact
+    let chat: ChatID
+    let title: String
+    let subtitle: String
+    @State private var showingInfo = false
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
 
@@ -131,8 +162,11 @@ struct ChatView: View {
                         MessageBubble(
                             message: message,
                             quoted: message.replyTo.flatMap { model.message(id: $0) },
-                            myID: model.account?.identity.publicKey,
-                            contactName: contact.displayName
+                            myID: model.myID,
+                            contactName: author(of: message),
+                            quotedAuthor: message.replyTo.flatMap { model.message(id: $0) }.map(author(of:)) ?? "",
+                            showsSender: isGroup,
+                            myName: model.account?.displayName
                         )
                         .contextMenu { menu(for: message) }
                     }
@@ -158,10 +192,17 @@ struct ChatView: View {
             }
             .padding(12)
             .background(.bar)
+            .disabled(!canWrite)
         }
-        .navigationTitle(contact.displayName)
-        .navigationSubtitle(model.online.contains(contact.id) ? "Connected" : "Offline")
-        .onChange(of: contact.id) {
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
+        .toolbar {
+            if case .group(let id) = chat {
+                Button("Group info", systemImage: "info.circle") { showingInfo = true }
+                    .sheet(isPresented: $showingInfo) { GroupInfoSheet(groupID: id) }
+            }
+        }
+        .onChange(of: chat) {
             model.replyingTo = nil
             model.editing = nil
             draft = ""
@@ -170,7 +211,7 @@ struct ChatView: View {
 
     @ViewBuilder private var composerBanner: some View {
         if let replying = model.replyingTo {
-            banner(icon: "arrowshape.turn.up.left", title: "Replying to \(replying.direction == .outgoing ? "yourself" : contact.displayName)",
+            banner(icon: "arrowshape.turn.up.left", title: "Replying to \(replying.direction == .outgoing ? "yourself" : author(of: replying))",
                    text: replying.text) { model.replyingTo = nil }
         } else if let editing = model.editing {
             banner(icon: "pencil", title: "Editing", text: editing.text) {
@@ -230,6 +271,23 @@ struct ChatView: View {
         }
     }
 
+    private var isGroup: Bool {
+        if case .group = chat { return true }
+        return false
+    }
+
+    /// In a removed-from group the composer is disabled.
+    private var canWrite: Bool {
+        guard case .group = chat else { return true }
+        guard let group = model.selectedGroup, let me = model.myID else { return false }
+        return group.isMember(me)
+    }
+
+    private func author(of message: Message) -> String {
+        if message.direction == .outgoing { return "You" }
+        return model.contactName(message.contact)
+    }
+
     private func send() {
         let text = draft
         draft = ""
@@ -241,7 +299,17 @@ struct MessageBubble: View {
     let message: Message
     var quoted: Message?
     var myID: IdentityKey?
+    /// The author's name: the contact, or the group member who wrote it.
     var contactName: String = ""
+    var quotedAuthor: String = ""
+    /// Group chats show who wrote each incoming message.
+    var showsSender = false
+    var myName: String?
+
+    private var mentionsMe: Bool {
+        guard let myName, message.direction == .incoming, !myName.isEmpty else { return false }
+        return message.text.localizedCaseInsensitiveContains("@\(myName)")
+    }
 
     var body: some View {
         let outgoing = message.direction == .outgoing
@@ -249,8 +317,11 @@ struct MessageBubble: View {
             if outgoing { Spacer(minLength: 60) }
             VStack(alignment: outgoing ? .trailing : .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if showsSender && !outgoing {
+                        Text(contactName).font(.caption.bold()).foregroundStyle(.tint)
+                    }
                     if let quoted {
-                        QuoteView(message: quoted, author: quoted.direction == .outgoing ? "You" : contactName,
+                        QuoteView(message: quoted, author: quotedAuthor,
                                   onTint: outgoing)
                     }
                     if message.isDeleted {
@@ -271,6 +342,11 @@ struct MessageBubble: View {
                 .padding(.vertical, 8)
                 .background(outgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary),
                             in: .rect(cornerRadius: 16))
+                .overlay {
+                    if mentionsMe {
+                        RoundedRectangle(cornerRadius: 16).strokeBorder(.tint, lineWidth: 1.5)
+                    }
+                }
                 .foregroundStyle(outgoing ? .white : .primary)
 
                 if !message.reactions.isEmpty {

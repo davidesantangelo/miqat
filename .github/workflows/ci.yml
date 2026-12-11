@@ -18,6 +18,7 @@ jobs:
         run: swift --version
       - name: Test MiQatKit
         working-directory: Packages/MiQatKit
+        timeout-minutes: 15
         run: swift test
       - name: Build app
         run: |

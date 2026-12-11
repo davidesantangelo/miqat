@@ -34,9 +34,13 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     public var isVerified: Bool
     /// Sequence number of the newest signed address record applied to `endpoints`.
     public var addressSequence: UInt64
+    /// Known only as a member of a shared group: kept out of the chat list until there is a direct chat.
+    public var isGroupOnly: Bool
 
     public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
-                deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0) {
+                deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0,
+                isGroupOnly: Bool = false) {
+        self.isGroupOnly = isGroupOnly
         self.id = id
         self.displayName = displayName
         self.endpoints = endpoints
@@ -62,7 +66,10 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     public enum Status: String, Sendable, Codable { case pending, delivered, read, viaRelay }
 
     public let id: UUID
+    /// The other person in a direct chat. In a group chat: the author (me, for outgoing messages).
     public let contact: IdentityKey
+    /// The group the message belongs to, or nil in a direct chat.
+    public let group: UUID?
     public let direction: Direction
     public var text: String
     public let sentAt: Date
@@ -75,12 +82,13 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     public var isUnread: Bool
     public var reactions: [Reaction]
 
-    public init(id: UUID = UUID(), contact: IdentityKey, direction: Direction, text: String,
+    public init(id: UUID = UUID(), contact: IdentityKey, group: UUID? = nil, direction: Direction, text: String,
                 sentAt: Date = .now, lamport: UInt64, status: Status = .pending,
                 replyTo: UUID? = nil, editedAt: Date? = nil, isDeleted: Bool = false,
                 isUnread: Bool = false, reactions: [Reaction] = []) {
         self.id = id
         self.contact = contact
+        self.group = group
         self.direction = direction
         self.text = text
         self.sentAt = sentAt
@@ -116,10 +124,13 @@ public struct OutboxItem: Identifiable, Hashable, Sendable, Codable {
     public let contact: IdentityKey
     public let payload: Data
     public let createdAt: Date
+    /// The group message this item delivers, so the message turns delivered once every member has it.
+    public let message: UUID?
 
-    public init(id: UUID, contact: IdentityKey, payload: Data, createdAt: Date = .now) {
+    public init(id: UUID, contact: IdentityKey, payload: Data, createdAt: Date = .now, message: UUID? = nil) {
         self.id = id
         self.contact = contact
+        self.message = message
         self.payload = payload
         self.createdAt = createdAt
     }
@@ -140,5 +151,40 @@ public struct LamportClock: Sendable {
     /// Merge a value received from a peer.
     public mutating func observe(_ remote: UInt64) {
         value = max(value, remote) + 1
+    }
+}
+
+extension Message.Status {
+    /// How far delivery got, so two copies of a message can keep the furthest.
+    public var rank: Int {
+        switch self {
+        case .pending: 0
+        case .viaRelay: 1
+        case .delivered: 2
+        case .read: 3
+        }
+    }
+}
+
+extension Message {
+    /// Combines my copy of a message with the copy another of my Macs has.
+    /// Delivery keeps the furthest state, deletion and reading stick, a later edit wins,
+    /// and reactions follow the other copy.
+    public func merged(with other: Message) -> Message {
+        var result = self
+        if other.status.rank > status.rank { result.status = other.status }
+        result.isUnread = isUnread && other.isUnread
+        if isDeleted || other.isDeleted {
+            result.isDeleted = true
+            result.text = ""
+            result.reactions = []
+            return result
+        }
+        if (other.editedAt ?? .distantPast) > (editedAt ?? .distantPast) {
+            result.text = other.text
+            result.editedAt = other.editedAt
+        }
+        result.reactions = other.reactions
+        return result
     }
 }
