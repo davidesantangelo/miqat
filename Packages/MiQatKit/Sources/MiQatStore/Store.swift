@@ -34,6 +34,11 @@ public protocol MessageStore: Sendable {
     /// Messages whose file is not complete on this Mac yet.
     func pendingAttachments() async throws -> [Message]
 
+    /// My own prekeys' private halves, newest first.
+    func myPrekeys() async throws -> [(publicKey: Data, privateKey: Data, created: Date)]
+    func saveMyPrekey(publicKey: Data, privateKey: Data, created: Date) async throws
+    func deleteMyPrekeys(olderThan date: Date) async throws
+
     /// Local changes in order, for syncing with my other Macs.
     func changes(after seq: UInt64, limit: Int) async throws -> [StoreChange]
     func syncCursor(for device: Data) async throws -> UInt64
@@ -94,6 +99,14 @@ extension Contact {
         merged.addressSequence = Swift.max(addressSequence, newer.addressSequence)
         // Once there is a direct chat, the contact stays visible.
         merged.isGroupOnly = isGroupOnly && newer.isGroupOnly
+        // One prekey per device: the newest.
+        for prekey in newer.prekeys {
+            if let i = merged.prekeys.firstIndex(where: { $0.deviceKey == prekey.deviceKey }) {
+                if prekey.created > merged.prekeys[i].created { merged.prekeys[i] = prekey }
+            } else {
+                merged.prekeys.append(prekey)
+            }
+        }
         return merged
     }
 }
@@ -143,6 +156,18 @@ public actor InMemoryStore: MessageStore {
     public func removeRelays(ids: [UUID]) { for id in ids { relays[id] = nil } }
 
     public func relayUsage() -> Int { relays.values.reduce(0) { $0 + $1.envelope.count } }
+
+    private var prekeyStore: [(publicKey: Data, privateKey: Data, created: Date)] = []
+
+    public func myPrekeys() -> [(publicKey: Data, privateKey: Data, created: Date)] {
+        prekeyStore.sorted { $0.created > $1.created }
+    }
+
+    public func saveMyPrekey(publicKey: Data, privateKey: Data, created: Date) {
+        prekeyStore.append((publicKey, privateKey, created))
+    }
+
+    public func deleteMyPrekeys(olderThan date: Date) { prekeyStore.removeAll { $0.created < date } }
 
     public func pendingAttachments() -> [Message] {
         storedMessages.values.filter { !$0.isDeleted && $0.attachment.map { !$0.isComplete } ?? false }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MiQatCore
 import MiQatCrypto
@@ -53,8 +54,11 @@ extension Engine {
         for (id, payload, message) in payloads where payload.count <= SealedEnvelope.maxPayload {
             deposited.insert(id)
             for deviceKey in contact.deviceKeys.prefix(4) {
+                // A fresh prekey of that device if I have one, so the envelope dies with the prekey.
+                let prekey = contact.prekeys.first { $0.deviceKey == deviceKey && $0.isUsable() }
                 guard let envelope = try? SealedEnvelope.seal(payload, from: account.identity, to: recipient,
-                                                              deviceKey: deviceKey) else { continue }
+                                                              deviceKey: prekey?.publicKey ?? deviceKey)
+                else { continue }
                 for carrier in carriers {
                     guard let channel = channels[carrier] else { continue }
                     let op = UUID()
@@ -130,9 +134,17 @@ extension Engine {
         guard let account else { return }
         let me = account.identity.publicKey
         let known = Set(((try? await store.contacts()) ?? []).map(\.id))
+        let prekeys = (try? await store.myPrekeys()) ?? []
         for envelope in envelopes {
-            guard let sender = envelope.senderIdentity, known.contains(sender) || isGroupMate(sender),
-                  let payload = try? envelope.open(with: account.device, as: me) else { continue }
+            guard let sender = envelope.senderIdentity, known.contains(sender) || isGroupMate(sender) else { continue }
+            let key: Curve25519.KeyAgreement.PrivateKey?
+            if envelope.deviceKey == account.device.agreementKey.publicKey.rawRepresentation {
+                key = account.device.agreementKey
+            } else {
+                key = prekeys.first { $0.publicKey == envelope.deviceKey }
+                    .flatMap { try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: $0.privateKey) }
+            }
+            guard let key, let payload = try? envelope.open(with: key, as: me) else { continue }
             await handle(payload, from: sender, channel: nil)
         }
         try? await channel.send(Self.encode(.ack([op])))
@@ -150,5 +162,51 @@ extension WireFrame {
         case .message, .groupMessage, .reaction, .edit, .delete, .read, .groupChain: true
         default: false
         }
+    }
+}
+
+// MARK: Prekeys
+
+extension Engine {
+    /// Makes a new prekey once a week and forgets private prekeys older than three weeks.
+    func currentPrekey() async -> SignedPrekey? {
+        if let prekeyTask { return await prekeyTask.value }
+        let task = Task { await self.makeCurrentPrekey() }
+        prekeyTask = task
+        let prekey = await task.value
+        prekeyTask = nil
+        return prekey
+    }
+
+    private func makeCurrentPrekey() async -> SignedPrekey? {
+        guard let account else { return nil }
+        let now = Date.now
+        let mine = (try? await store.myPrekeys()) ?? []
+        if let newest = mine.first, now.timeIntervalSince(newest.created) < SignedPrekey.rotation {
+            return try? SignedPrekey.create(publicKey: newest.publicKey, device: account.device,
+                                            identity: account.identity, created: newest.created)
+        }
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        let created = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded())
+        try? await store.saveMyPrekey(publicKey: key.publicKey.rawRepresentation,
+                                      privateKey: key.rawRepresentation, created: created)
+        try? await store.deleteMyPrekeys(olderThan: now.addingTimeInterval(-SignedPrekey.retention))
+        return try? SignedPrekey.create(publicKey: key.publicKey.rawRepresentation, device: account.device,
+                                        identity: account.identity, created: created)
+    }
+
+    func sendPrekey(over channel: SecureChannel) async {
+        guard let prekey = await currentPrekey() else { return }
+        try? await channel.send(Self.encode(.prekey(prekey)))
+    }
+
+    /// Keeps a contact's prekey if its identity signed it for one of its known devices.
+    func receivePrekey(_ prekey: SignedPrekey, from id: IdentityKey) async {
+        guard prekey.isValid(for: id), prekey.publicKey.count == 32,
+              var contact = try? await store.contacts().first(where: { $0.id == id }),
+              contact.deviceKeys.contains(prekey.deviceKey),
+              !contact.prekeys.contains(prekey) else { return }
+        contact.prekeys = [prekey]
+        try? await store.save(contact)
     }
 }

@@ -178,7 +178,6 @@ extension Engine {
     }
 
     private func persist(_ state: GroupState) async throws {
-        groupStates[state.id] = state
         try await store.saveGroupChain(Self.encode(state.chain), for: state.id)
         let known = Set(try await store.contacts().map(\.id))
         let me = account?.identity.publicKey
@@ -187,6 +186,8 @@ extension Engine {
             contact.isGroupOnly = true
             try await store.save(contact)
         }
+        // Shown only once its members are saved as contacts.
+        groupStates[state.id] = state
         emit(.contactsChanged)
     }
 

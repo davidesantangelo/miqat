@@ -24,8 +24,12 @@ public actor SecureChannel {
     public nonisolated let remoteIdentity: IdentityKey
     public nonisolated let remoteDeviceKey: Data
     public nonisolated let remoteName: String
+    /// Whether this Mac opened the channel.
+    public nonisolated let isInitiator: Bool
 
-    private init(connection: FramedConnection, transport: NoiseTransport, hello: PeerHello, deviceKey: Data) {
+    private init(connection: FramedConnection, transport: NoiseTransport, hello: PeerHello, deviceKey: Data,
+                 isInitiator: Bool) {
+        self.isInitiator = isInitiator
         self.connection = connection
         self.transport = transport
         self.remoteIdentity = IdentityKey(rawValue: hello.identityKey)
@@ -63,7 +67,7 @@ public actor SecureChannel {
         let reply = try noise.readMessage(try await connection.receive())
         let hello = try verify(reply, deviceKey: remoteDeviceKey)
         return SecureChannel(connection: connection, transport: try noise.transport(), hello: hello,
-                             deviceKey: remoteDeviceKey)
+                             deviceKey: remoteDeviceKey, isInitiator: true)
     }
 
     /// Answers a session opened by another Mac. The caller decides whether the identity is a contact.
@@ -74,7 +78,7 @@ public actor SecureChannel {
         let hello = try verify(payload, deviceKey: deviceKey)
         try await connection.send(try noise.writeMessage(try Self.hello(for: account)))
         return SecureChannel(connection: connection, transport: try noise.transport(), hello: hello,
-                             deviceKey: deviceKey)
+                             deviceKey: deviceKey, isInitiator: false)
     }
 
     /// Encrypts and hands the frame to the connection in one step, so nonce order matches wire order.
