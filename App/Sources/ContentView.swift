@@ -145,6 +145,7 @@ struct ChatView: View {
     let title: String
     let subtitle: String
     @State private var showingInfo = false
+    @State private var showingImporter = false
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
 
@@ -166,7 +167,8 @@ struct ChatView: View {
                             contactName: author(of: message),
                             quotedAuthor: message.replyTo.flatMap { model.message(id: $0) }.map(author(of:)) ?? "",
                             showsSender: isGroup,
-                            myName: model.account?.displayName
+                            myName: model.account?.displayName,
+                            fileURL: model.fileURL(for:)
                         )
                         .contextMenu { menu(for: message) }
                     }
@@ -177,6 +179,12 @@ struct ChatView: View {
 
             composerBanner
             HStack(alignment: .bottom) {
+                Button("Attach file", systemImage: "paperclip") { showingImporter = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .disabled(model.editing != nil)
                 TextField(model.editing == nil ? "Message" : "Edit message", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
@@ -196,6 +204,24 @@ struct ChatView: View {
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.item],
+                      allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            let caption = draft
+            draft = ""
+            Task { await model.send(files: urls, text: caption) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard canWrite else { return false }
+            Task { await model.send(files: urls.filter(\.isFileURL)) }
+            return true
+        }
+        .alert("Couldn't send file", isPresented: Binding(get: { model.fileError != nil },
+                                                          set: { if !$0 { model.fileError = nil } })) {
+            Button("OK") { model.fileError = nil }
+        } message: {
+            Text(model.fileError ?? "")
+        }
         .toolbar {
             if case .group(let id) = chat {
                 Button("Group info", systemImage: "info.circle") { showingInfo = true }
@@ -305,6 +331,7 @@ struct MessageBubble: View {
     /// Group chats show who wrote each incoming message.
     var showsSender = false
     var myName: String?
+    var fileURL: ((Attachment) -> URL)?
 
     private var mentionsMe: Bool {
         guard let myName, message.direction == .incoming, !myName.isEmpty else { return false }
@@ -327,6 +354,9 @@ struct MessageBubble: View {
                     if message.isDeleted {
                         Text("Message deleted").italic().opacity(0.7)
                     } else {
+                        if let attachment = message.attachment, let fileURL {
+                            AttachmentView(attachment: attachment, url: fileURL(attachment), onTint: outgoing)
+                        }
                         ForEach(Array(RenderCache.blocks(message.text).enumerated()), id: \.offset) { _, block in
                             switch block {
                             case .text(let text):
@@ -335,6 +365,9 @@ struct MessageBubble: View {
                             case .code(let language, let code):
                                 CodeBlockView(language: language, code: code)
                             }
+                        }
+                        if let preview = message.linkPreview {
+                            LinkPreviewCard(preview: preview, onTint: outgoing)
                         }
                     }
                 }

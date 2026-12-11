@@ -66,13 +66,16 @@ extension Engine {
 
     /// Stores the message and queues one copy for each other member.
     @discardableResult
-    public func send(_ text: String, toGroup group: UUID, replyTo: UUID? = nil) async throws -> Message {
+    public func send(_ text: String, toGroup group: UUID, replyTo: UUID? = nil,
+                     attachment: Attachment? = nil) async throws -> Message {
         guard let account, let state = groupStates[group] else { throw EngineError.notStarted }
         let me = account.identity.publicKey
         guard state.isMember(me) else { throw GroupError.notAMember }
         let others = state.memberIDs.filter { $0 != me }
+        let preview = await linkPreview(for: text)
         let message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: clock.tick(),
-                              status: others.isEmpty ? .delivered : .pending, replyTo: replyTo)
+                              status: others.isEmpty ? .delivered : .pending, replyTo: replyTo,
+                              attachment: attachment, linkPreview: preview)
         try await store.save(message)
         emit(.groupsChanged)
         for member in others {
@@ -142,9 +145,12 @@ extension Engine {
         if (try? await store.message(id: wire.id)) == nil {
             let message = Message(id: wire.id, contact: sender, group: group, direction: .incoming, text: wire.text,
                                   sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
-                                  replyTo: wire.replyTo, isUnread: true)
+                                  replyTo: wire.replyTo, isUnread: true,
+                                  attachment: wire.attachment?.announced, linkPreview: wire.preview)
             try? await store.save(message)
             emit(.groupsChanged)
+            emit(.messageReceived(message))
+            await startDownload(of: message, from: sender)
         }
         return true
     }

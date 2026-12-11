@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MiQatCore
 import MiQatCrypto
@@ -60,13 +61,15 @@ final class AppModel {
     /// An invite opened from a link, waiting for the user to confirm.
     var pendingInvite: Invite?
     var inviteError: String?
+    var fileError: String?
 
     private let accounts: AccountStore
     private let engine: Engine
 
     init(secrets: SecretStore = KeychainSecretStore(service: "com.miqat.MiQat")) {
         accounts = AccountStore(secrets: secrets)
-        engine = Engine(store: Self.makeStore())
+        engine = Engine(store: Self.makeStore(), attachmentsDirectory: Self.supportFolder?
+            .appendingPathComponent("Attachments", isDirectory: true))
         do {
             account = try accounts.load()
             phase = account == nil ? .onboarding : .ready
@@ -77,6 +80,12 @@ final class AppModel {
     }
 
     /// The SQLite database in Application Support (inside the app's sandbox container).
+    private static var supportFolder: URL? {
+        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                     appropriateFor: nil, create: true)
+            .appendingPathComponent("MiQat", isDirectory: true)
+    }
+
     private static func makeStore() -> MessageStore {
         do {
             let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -106,8 +115,11 @@ final class AppModel {
         }
         let chosenPort = port
         let receipts = readReceipts
+        let previews = linkPreviews
+        Notifier.shared.setUp(model: self)
         Task {
             await engine.setSendsReadReceipts(receipts)
+            await engine.setSendsLinkPreviews(previews)
             do {
                 try await engine.start(account: account, port: chosenPort)
             } catch {
@@ -119,11 +131,16 @@ final class AppModel {
         }
         Task {
             for await event in engine.events {
-                if case .reachabilityChanged(let result) = event {
+                switch event {
+                case .reachabilityChanged(let result):
                     reachability = result
                     continue
+                case .messageReceived(let message):
+                    notify(message)
+                    continue
+                default:
+                    await reload()
                 }
-                await reload()
             }
         }
     }
@@ -316,6 +333,75 @@ final class AppModel {
     }
 
     var readReceipts: Bool { !UserDefaults.standard.bool(forKey: "readReceiptsOff") }
+
+    var linkPreviews: Bool { !UserDefaults.standard.bool(forKey: "linkPreviewsOff") }
+
+    func setLinkPreviews(_ on: Bool) {
+        UserDefaults.standard.set(!on, forKey: "linkPreviewsOff")
+        let engine = self.engine
+        Task { await engine.setSendsLinkPreviews(on) }
+    }
+
+    var notificationsOn: Bool { !UserDefaults.standard.bool(forKey: "notificationsOff") }
+
+    func setNotifications(_ on: Bool) { UserDefaults.standard.set(!on, forKey: "notificationsOff") }
+
+    // MARK: Attachments
+
+    nonisolated func fileURL(for attachment: Attachment) -> URL { engine.fileURL(for: attachment) }
+
+    /// Sends files to the open chat, one message each, with the composer text on the first.
+    func send(files: [URL], text: String = "") async {
+        guard let selection else { return }
+        var caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for url in files {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let attachment = try await engine.importFile(at: url)
+                switch selection {
+                case .contact(let id): _ = try await engine.send(caption, to: id, attachment: attachment)
+                case .group(let id): _ = try await engine.send(caption, toGroup: id, attachment: attachment)
+                }
+                caption = ""
+            } catch FileError.tooLarge {
+                fileError = "\(url.lastPathComponent) is larger than 100 MB."
+            } catch {
+                fileError = "\(url.lastPathComponent) couldn't be sent."
+            }
+        }
+        await reload()
+    }
+
+    // MARK: Notifications
+
+    private func notify(_ message: Message) {
+        guard notificationsOn else { return }
+        let chat: ChatID = message.group.map(ChatID.group) ?? .contact(message.contact)
+        // No banner for the chat on screen.
+        if NSApp.isActive && isChatVisible && selection == chat { return }
+        let sender = contactName(message.contact)
+        let title = message.group.flatMap { id in groups.first { $0.id == id }?.name }.map { "\(sender) in \($0)" }
+            ?? sender
+        let body = message.text.isEmpty ? (message.attachment.map { "📎 \($0.name)" } ?? "") : message.text
+        Notifier.shared.post(title: title, body: body, chat: chat, mentionsMe: mentionsMe(message))
+    }
+
+    private func mentionsMe(_ message: Message) -> Bool {
+        guard let name = account?.displayName, !name.isEmpty else { return false }
+        return message.text.localizedCaseInsensitiveContains("@\(name)")
+    }
+
+    /// Quick reply from a notification.
+    func reply(_ text: String, to chat: ChatID) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch chat {
+        case .contact(let id): _ = try? await engine.send(trimmed, to: id)
+        case .group(let id): _ = try? await engine.send(trimmed, toGroup: id)
+        }
+        await reload()
+    }
 
     private func runSearch() async {
         let query = searchText

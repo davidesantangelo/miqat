@@ -11,6 +11,8 @@ public enum EngineEvent: Sendable {
     case presenceChanged(IdentityKey, online: Bool)
     case reachabilityChanged(Reachability)
     case groupsChanged
+    /// A new incoming message, for notifications.
+    case messageReceived(Message)
 }
 
 /// What travels inside a secure channel. Every frame except `ack` carries an id the receiver acks.
@@ -32,6 +34,10 @@ enum WireFrame: Codable, Sendable {
     case syncRequest(after: UInt64)
     case syncBatch(items: [SyncItem], upTo: UInt64, more: Bool)
     case syncHint
+    /// File transfer: the receiver asks for a window of bytes, the sender streams it in chunks.
+    case fileRequest(file: UUID, offset: UInt64, length: UInt64)
+    case fileChunk(file: UUID, offset: UInt64, data: Data)
+    case fileUnavailable(file: UUID)
 }
 
 enum SyncItem: Codable, Sendable {
@@ -46,6 +52,8 @@ struct WireMessage: Codable, Sendable {
     var sentAt: Date
     var lamport: UInt64
     var replyTo: UUID?
+    var attachment: Attachment?
+    var preview: LinkPreview?
 }
 
 /// Orchestrates connections, delivery, retries and acks. The UI talks only to this.
@@ -74,8 +82,16 @@ public actor Engine {
     public nonisolated let events: AsyncStream<EngineEvent>
     let sink: AsyncStream<EngineEvent>.Continuation
 
-    public init(store: MessageStore) {
+    /// Where attachment files live, one folder per attachment.
+    public nonisolated let attachmentsDirectory: URL
+    var downloads: [UUID: Download] = [:]
+    /// Whether the sender fetches a preview of the first link in a message.
+    public var sendsLinkPreviews = true
+
+    public init(store: MessageStore, attachmentsDirectory: URL? = nil) {
         self.store = store
+        self.attachmentsDirectory = attachmentsDirectory
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("MiQat-\(UUID().uuidString)")
         (events, sink) = AsyncStream.makeStream(of: EngineEvent.self)
     }
 
@@ -215,9 +231,11 @@ public actor Engine {
 
     /// Stores the message and sends it now if the contact is connected, otherwise on the next connection.
     @discardableResult
-    public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil) async throws -> Message {
+    public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil,
+                     attachment: Attachment? = nil) async throws -> Message {
+        let preview = await linkPreview(for: text)
         let message = Message(contact: contact, direction: .outgoing, text: text, lamport: clock.tick(),
-                              replyTo: replyTo)
+                              replyTo: replyTo, attachment: attachment, linkPreview: preview)
         try await store.save(message)
         emit(.messagesChanged(contact))
         if let channel = channels[contact] {
@@ -271,6 +289,12 @@ public actor Engine {
         message.text = ""
         message.reactions = []
         message.isUnread = false
+        if let attachment = message.attachment {
+            downloads[attachment.id] = nil
+            try? FileManager.default.removeItem(at: folder(for: attachment))
+        }
+        message.attachment = nil
+        message.linkPreview = nil
         try await store.save(message)
         emit(.messagesChanged(message.contact))
         if message.direction == .outgoing {
@@ -423,6 +447,7 @@ public actor Engine {
         } else {
             await tellDevices(over: channel, about: id)
             await flushPending(to: id)
+            await resumeDownloads(from: id)
         }
     }
 
@@ -451,8 +476,11 @@ public actor Engine {
             if (try? await store.message(id: wire.id)) == nil {
                 let message = Message(id: wire.id, contact: contact, direction: .incoming, text: wire.text,
                                       sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
-                                      replyTo: wire.replyTo, isUnread: true)
+                                      replyTo: wire.replyTo, isUnread: true,
+                                      attachment: wire.attachment?.announced, linkPreview: wire.preview)
                 try? await store.save(message)
+                emit(.messageReceived(message))
+                await startDownload(of: message, from: contact)
             }
             try? await channel.send(Self.encode(.ack([wire.id])))
 
@@ -503,6 +531,12 @@ public actor Engine {
                 message.text = ""
                 message.reactions = []
                 message.isUnread = false
+                if let attachment = message.attachment {
+                    downloads[attachment.id] = nil
+                    try? FileManager.default.removeItem(at: folder(for: attachment))
+                }
+                message.attachment = nil
+                message.linkPreview = nil
                 try? await store.save(message)
             }
             try? await channel.send(Self.encode(.ack([op])))
@@ -512,6 +546,15 @@ public actor Engine {
         case .groupChain(let op, let chain):
             await receiveGroupChain(chain, from: contact)
             try? await channel.send(Self.encode(.ack([op])))
+            return
+        case .fileRequest(let file, let offset, let length):
+            await serveFile(file, offset: offset, length: length, over: channel)
+            return
+        case .fileChunk(let file, let offset, let data):
+            await receiveChunk(of: file, offset: offset, data: data, from: contact)
+            return
+        case .fileUnavailable(let file):
+            downloads[file] = nil
             return
         case .devices(let keys, let endpoints):
             await rememberSiblings(keys, endpoints: endpoints)
@@ -556,7 +599,7 @@ public actor Engine {
 extension WireMessage {
     init(_ message: Message) {
         self.init(id: message.id, text: message.text, sentAt: message.sentAt, lamport: message.lamport,
-                  replyTo: message.replyTo)
+                  replyTo: message.replyTo, attachment: message.attachment?.announced, preview: message.linkPreview)
     }
 }
 
