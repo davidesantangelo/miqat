@@ -33,6 +33,9 @@ final class AppModel {
     var searchResults: [Message] = []
     /// True while the chat window is key, so incoming messages in the open chat count as read.
     var isChatVisible = true
+    /// What the router said about reaching this Mac from the internet, once the port mapping has run.
+    private(set) var reachability: Reachability?
+    private(set) var listeningPort: UInt16?
     private var engineStarted = false
 
     /// An invite opened from a link, waiting for the user to confirm.
@@ -92,10 +95,15 @@ final class AppModel {
                 // The saved port is taken: fall back to any free port for this session.
                 _ = try? await engine.start(account: account, port: nil)
             }
+            listeningPort = await engine.listeningPort
             await reload()
         }
         Task {
-            for await _ in engine.events {
+            for await event in engine.events {
+                if case .reachabilityChanged(let result) = event {
+                    reachability = result
+                    continue
+                }
                 await reload()
             }
         }

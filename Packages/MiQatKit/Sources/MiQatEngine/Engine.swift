@@ -9,6 +9,7 @@ public enum EngineEvent: Sendable {
     case contactsChanged
     case messagesChanged(IdentityKey)
     case presenceChanged(IdentityKey, online: Bool)
+    case reachabilityChanged(Reachability)
 }
 
 /// What travels inside a secure channel. Every frame except `ack` carries an id the receiver acks.
@@ -19,6 +20,8 @@ enum WireFrame: Codable, Sendable {
     case reaction(op: UUID, message: UUID, emoji: String, added: Bool)
     case edit(op: UUID, message: UUID, text: String, editedAt: Date)
     case delete(op: UUID, message: UUID)
+    /// Where the sender can be reached now. Idempotent, so it is never acked.
+    case address(AddressRecord)
 }
 
 struct WireMessage: Codable, Sendable {
@@ -42,6 +45,11 @@ public actor Engine {
     private var retryDelay: [IdentityKey: Duration] = [:]
     static let maxRetryDelay: Duration = .seconds(60)
     public private(set) var listeningPort: UInt16?
+    /// What the home router said about reachability from the internet.
+    public private(set) var reachability = Reachability()
+    private var mappingTask: Task<Void, Never>?
+    private var mappingReported = false
+    static let mappingRenewal: Duration = .seconds(30 * 60)
     /// Whether to tell contacts when their messages have been read.
     public var sendsReadReceipts = true
 
@@ -56,8 +64,10 @@ public actor Engine {
     // MARK: Lifecycle
 
     /// Starts listening for peers and, if `bonjour` is true, advertising and browsing on the LAN.
+    /// With `portMapping`, it also asks the router to open the port and renews the mapping.
     @discardableResult
-    public func start(account: LocalAccount, port: UInt16? = nil, bonjour: Bool = true) async throws -> UInt16 {
+    public func start(account: LocalAccount, port: UInt16? = nil, bonjour: Bool = true,
+                      portMapping: Bool = true) async throws -> UInt16 {
         self.account = account
         let id = account.identity.publicKey.rawValue.base64URLEncoded
         let listener = try PeerListener(
@@ -88,21 +98,70 @@ public actor Engine {
             }
         }
 
+        if portMapping {
+            mappingTask = Task { [weak self] in
+                let mapper = RouterPortMapper()
+                while !Task.isCancelled {
+                    let result = await mapper.map(port: actualPort)
+                    guard let engine = self else { return }
+                    await engine.updateReachability(result)
+                    try? await Task.sleep(for: Engine.mappingRenewal)
+                }
+            }
+        }
+
         Task { await self.connectToAll() }
         return actualPort
     }
 
     public func stop() {
+        mappingTask?.cancel()
+        mappingTask = nil
         listener?.cancel()
         browser?.cancel()
         for channel in channels.values { channel.close() }
         channels.removeAll()
     }
 
-    /// Endpoints to put in an invite.
+    /// Endpoints to put in an invite or an address record: the LAN and IPv6 ones, then the router mapping.
     public func localEndpoints() -> [Endpoint] {
         guard let listeningPort else { return [] }
-        return LocalAddresses.endpoints(port: listeningPort)
+        var endpoints = LocalAddresses.endpoints(port: listeningPort)
+        if let mapped = reachability.publicEndpoint, !endpoints.contains(mapped) {
+            endpoints.append(mapped)
+        }
+        return endpoints
+    }
+
+    func updateReachability(_ result: Reachability) async {
+        // The first result is always reported, even if nothing could be mapped.
+        guard result != reachability || !mappingReported else { return }
+        mappingReported = true
+        reachability = result
+        sink.yield(.reachabilityChanged(result))
+        // Contacts online now learn the new address; the rest get it when they next connect.
+        for channel in channels.values { await sendAddress(over: channel) }
+    }
+
+    private func sendAddress(over channel: SecureChannel) async {
+        guard let account,
+              let record = try? AddressRecord.create(identity: account.identity, endpoints: localEndpoints())
+        else { return }
+        try? await channel.send(Self.encode(.address(record)))
+    }
+
+    /// Applies a signed address record if it is newer than the last one seen from that contact.
+    /// Older endpoints stay at the end of the list as a fallback.
+    private func apply(_ record: AddressRecord, from id: IdentityKey) async {
+        guard record.isValid(for: id),
+              var contact = try? await store.contacts().first(where: { $0.id == id }),
+              record.sequence > contact.addressSequence else { return }
+        var endpoints = record.endpoints
+        for old in contact.endpoints where !endpoints.contains(old) { endpoints.append(old) }
+        contact.endpoints = Array(endpoints.prefix(8))
+        contact.addressSequence = record.sequence
+        try? await store.save(contact)
+        sink.yield(.contactsChanged)
     }
 
     public var onlineContacts: Set<IdentityKey> { Set(channels.keys) }
@@ -314,6 +373,7 @@ public actor Engine {
         channels[id] = channel
         retryDelay[id] = nil
         sink.yield(.presenceChanged(id, online: true))
+        await sendAddress(over: channel)
         Task { await self.receiveLoop(channel) }
         await flushPending(to: id)
     }
@@ -394,6 +454,9 @@ public actor Engine {
                 try? await store.save(message)
             }
             try? await channel.send(Self.encode(.ack([op])))
+        case .address(let record):
+            await apply(record, from: contact)
+            return
         }
         sink.yield(.messagesChanged(contact))
     }

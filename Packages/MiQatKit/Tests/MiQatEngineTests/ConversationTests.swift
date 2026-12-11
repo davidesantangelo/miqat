@@ -19,8 +19,8 @@ import Testing
         let bob = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Bob").account
         let aliceEngine = Engine(store: try SQLiteStore.inMemory())
         let bobEngine = Engine(store: try SQLiteStore.inMemory())
-        let port = try await aliceEngine.start(account: alice, bonjour: false)
-        try await bobEngine.start(account: bob, bonjour: false)
+        let port = try await aliceEngine.start(account: alice, bonjour: false, portMapping: false)
+        try await bobEngine.start(account: bob, bonjour: false, portMapping: false)
         let invite = try alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: port, kind: .lan)])
         try await bobEngine.addContact(from: Invite.parse(invite.link))
         return Pair(alice: alice, bob: bob, aliceEngine: aliceEngine, bobEngine: bobEngine)
