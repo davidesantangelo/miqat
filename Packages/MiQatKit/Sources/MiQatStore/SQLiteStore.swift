@@ -59,6 +59,18 @@ public final class SQLiteStore: MessageStore, Sendable {
         migrator.registerMigration("v2-address-sequence") { db in
             try db.execute(sql: "ALTER TABLE contact ADD COLUMN addressSequence INTEGER NOT NULL DEFAULT 0")
         }
+        migrator.registerMigration("v3-performance") { db in
+            // The FTS row shares the message's rowid, so updates and deletes are indexed lookups
+            // instead of a scan of the whole index.
+            try db.execute(sql: """
+                DROP TABLE message_fts;
+                CREATE VIRTUAL TABLE message_fts USING fts5(text);
+                INSERT INTO message_fts (rowid, text) SELECT rowid, text FROM message WHERE isDeleted = 0;
+                CREATE INDEX message_unread ON message(contact) WHERE isUnread = 1;
+                CREATE INDEX message_pending ON message(contact) WHERE direction = 'outgoing' AND status = 'pending';
+                CREATE INDEX outbox_contact ON outbox(contact, createdAt);
+                """)
+        }
         return migrator
     }
 
@@ -115,6 +127,45 @@ public final class SQLiteStore: MessageStore, Sendable {
         }
     }
 
+    public func messages(with contact: IdentityKey, limit: Int, before: Message?) async throws -> [Message] {
+        try await queue.read { db in
+            let rows: [Row]
+            if let before {
+                rows = try Row.fetchAll(db, sql: """
+                    SELECT * FROM message
+                    WHERE contact = ? AND (lamport < ? OR (lamport = ? AND sentAt < ?))
+                    ORDER BY lamport DESC, sentAt DESC LIMIT ?
+                    """, arguments: [contact.rawValue, Int64(bitPattern: before.lamport),
+                                     Int64(bitPattern: before.lamport), before.sentAt.timeIntervalSince1970, limit])
+            } else {
+                rows = try Row.fetchAll(db, sql: """
+                    SELECT * FROM message WHERE contact = ? ORDER BY lamport DESC, sentAt DESC LIMIT ?
+                    """, arguments: [contact.rawValue, limit])
+            }
+            return try rows.reversed().map(Self.message)
+        }
+    }
+
+    public func pendingMessages(to contact: IdentityKey) async throws -> [Message] {
+        try await queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT * FROM message
+                WHERE contact = ? AND direction = 'outgoing' AND status = 'pending' AND isDeleted = 0
+                ORDER BY lamport, sentAt
+                """, arguments: [contact.rawValue]).map(Self.message)
+        }
+    }
+
+    public func markAllRead(with contact: IdentityKey) async throws -> [UUID] {
+        try await queue.write { db in
+            let ids = try String.fetchAll(db, sql: "SELECT id FROM message WHERE contact = ? AND isUnread = 1",
+                                          arguments: [contact.rawValue])
+            try db.execute(sql: "UPDATE message SET isUnread = 0 WHERE contact = ? AND isUnread = 1",
+                           arguments: [contact.rawValue])
+            return ids.compactMap(UUID.init(uuidString:))
+        }
+    }
+
     public func message(id: UUID) async throws -> Message? {
         try await queue.read { db in
             try Row.fetchOne(db, sql: "SELECT * FROM message WHERE id = ?", arguments: [id.uuidString])
@@ -124,11 +175,18 @@ public final class SQLiteStore: MessageStore, Sendable {
 
     public func save(_ message: Message) async throws {
         try await queue.write { db in
+            let previous = try Row.fetchOne(db, sql: "SELECT text, isDeleted FROM message WHERE id = ?",
+                                            arguments: [message.id.uuidString])
+            // An upsert keeps the rowid, which the FTS row shares.
             try db.execute(sql: """
-                INSERT OR REPLACE INTO message
+                INSERT INTO message
                     (id, contact, direction, text, sentAt, lamport, status, replyTo, editedAt,
                      isDeleted, isUnread, reactions)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    text = excluded.text, status = excluded.status, replyTo = excluded.replyTo,
+                    editedAt = excluded.editedAt, isDeleted = excluded.isDeleted,
+                    isUnread = excluded.isUnread, reactions = excluded.reactions
                 """, arguments: [
                     message.id.uuidString, message.contact.rawValue, message.direction.rawValue, message.text,
                     message.sentAt.timeIntervalSince1970, Int64(bitPattern: message.lamport),
@@ -136,10 +194,20 @@ public final class SQLiteStore: MessageStore, Sendable {
                     message.editedAt?.timeIntervalSince1970, message.isDeleted, message.isUnread,
                     try Self.json(message.reactions),
                 ])
-            try db.execute(sql: "DELETE FROM message_fts WHERE messageId = ?", arguments: [message.id.uuidString])
+            // Status, read and reaction changes leave the text alone: skip the index.
+            if let previous {
+                let oldText: String = previous["text"]
+                let wasDeleted: Bool = previous["isDeleted"]
+                if oldText == message.text && wasDeleted == message.isDeleted { return }
+            }
+            guard let rowid = try Int64.fetchOne(db, sql: "SELECT rowid FROM message WHERE id = ?",
+                                                 arguments: [message.id.uuidString]) else { return }
+            if previous != nil {
+                try db.execute(sql: "DELETE FROM message_fts WHERE rowid = ?", arguments: [rowid])
+            }
             if !message.isDeleted {
-                try db.execute(sql: "INSERT INTO message_fts (messageId, text) VALUES (?, ?)",
-                               arguments: [message.id.uuidString, message.text])
+                try db.execute(sql: "INSERT INTO message_fts (rowid, text) VALUES (?, ?)",
+                               arguments: [rowid, message.text])
             }
         }
     }
@@ -219,7 +287,7 @@ public final class SQLiteStore: MessageStore, Sendable {
         return try await queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT message.* FROM message_fts
-                JOIN message ON message.id = message_fts.messageId
+                JOIN message ON message.rowid = message_fts.rowid
                 WHERE message_fts MATCH ? AND message.isDeleted = 0
                 ORDER BY message.sentAt DESC
                 LIMIT 200

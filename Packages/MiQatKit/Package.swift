@@ -25,7 +25,10 @@ let package = Package(
         .target(name: "MiQatStore", dependencies: ["MiQatCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "MiQatEngine", dependencies: ["MiQatCore", "MiQatCrypto", "MiQatNet", "MiQatStore"]),
         .testTarget(name: "MiQatCoreTests", dependencies: ["MiQatCore"]),
-        .testTarget(name: "MiQatStoreTests", dependencies: ["MiQatStore", "MiQatCore"]),
+        .testTarget(
+            name: "MiQatStoreTests",
+            dependencies: ["MiQatStore", "MiQatCore", .product(name: "GRDB", package: "GRDB.swift")]
+        ),
         .testTarget(
             name: "MiQatCryptoTests",
             dependencies: ["MiQatCrypto"],

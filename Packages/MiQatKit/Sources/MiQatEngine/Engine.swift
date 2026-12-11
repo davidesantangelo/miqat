@@ -174,6 +174,11 @@ public actor Engine {
         try await store.messages(with: contact)
     }
 
+    /// One page of a chat: the newest `limit` messages older than `before`, oldest first.
+    public func messages(with contact: IdentityKey, limit: Int, before: Message? = nil) async throws -> [Message] {
+        try await store.messages(with: contact, limit: limit, before: before)
+    }
+
     /// Adds (or updates) the contact described by a verified invite, then tries to connect.
     @discardableResult
     public func addContact(from invite: Invite) async throws -> Contact {
@@ -250,16 +255,12 @@ public actor Engine {
 
     /// Marks a chat as read and, if enabled, sends a read receipt.
     public func markRead(_ contact: IdentityKey) async throws {
-        let unread = try await store.messages(with: contact).filter { $0.isUnread }
+        let unread = try await store.markAllRead(with: contact)
         guard !unread.isEmpty else { return }
-        for var message in unread {
-            message.isUnread = false
-            try await store.save(message)
-        }
         sink.yield(.messagesChanged(contact))
         if sendsReadReceipts {
             let op = UUID()
-            try await enqueue(.read(op: op, ids: unread.map(\.id)), id: op, to: contact)
+            try await enqueue(.read(op: op, ids: unread), id: op, to: contact)
         }
     }
 
@@ -319,10 +320,9 @@ public actor Engine {
 
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
     private func scheduleRetry(for id: IdentityKey) async {
-        let messages = (try? await store.messages(with: id)) ?? []
-        let outbox = (try? await store.outbox(for: id)) ?? []
-        guard !outbox.isEmpty || messages.contains(where: { $0.direction == .outgoing && $0.status == .pending })
-        else { return }
+        let pending = (try? await store.pendingMessages(to: id)) ?? []
+        let outbox = pending.isEmpty ? ((try? await store.outbox(for: id)) ?? []) : []
+        guard !pending.isEmpty || !outbox.isEmpty else { return }
         let delay = retryDelay[id] ?? .seconds(1)
         retryDelay[id] = min(delay * 2, Self.maxRetryDelay)
         Task {
@@ -463,9 +463,8 @@ public actor Engine {
 
     private func flushPending(to contact: IdentityKey) async {
         guard let channel = channels[contact],
-              let messages = try? await store.messages(with: contact) else { return }
-        for message in messages where message.direction == .outgoing && message.status == .pending
-            && !message.isDeleted {
+              let pending = try? await store.pendingMessages(to: contact) else { return }
+        for message in pending {
             try? await channel.send(Self.encode(.message(WireMessage(message))))
         }
         for item in (try? await store.outbox(for: contact)) ?? [] {
