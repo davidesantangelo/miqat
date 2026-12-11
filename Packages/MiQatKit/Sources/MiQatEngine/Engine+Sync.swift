@@ -16,7 +16,7 @@ extension Engine {
         sink.yield(event)
         switch event {
         case .contactsChanged, .messagesChanged, .groupsChanged: scheduleSyncHint()
-        case .presenceChanged, .reachabilityChanged: break
+        case .presenceChanged, .reachabilityChanged, .messageReceived: break
         }
     }
 
@@ -96,8 +96,10 @@ extension Engine {
         var chats: Set<IdentityKey> = []
         for item in items {
             switch item {
-            case .message(let incoming):
+            case .message(var incoming):
                 clock.observe(incoming.lamport)
+                // The file itself is not synced: this Mac fetches its own copy.
+                incoming.attachment = incoming.attachment?.announced
                 let existing = try? await store.message(id: incoming.id)
                 let merged = existing.map { $0.merged(with: incoming) } ?? incoming
                 guard merged != existing else { continue }

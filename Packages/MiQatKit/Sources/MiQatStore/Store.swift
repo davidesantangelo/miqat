@@ -23,6 +23,9 @@ public protocol MessageStore: Sendable {
     /// Outbox items still delivering a group message.
     func outboxCount(forMessage message: UUID) async throws -> Int
 
+    /// Messages whose file is not complete on this Mac yet.
+    func pendingAttachments() async throws -> [Message]
+
     /// Local changes in order, for syncing with my other Macs.
     func changes(after seq: UInt64, limit: Int) async throws -> [StoreChange]
     func syncCursor(for device: Data) async throws -> UInt64
@@ -117,6 +120,10 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func syncCursor(for device: Data) -> UInt64 { cursors[device] ?? 0 }
+
+    public func pendingAttachments() -> [Message] {
+        storedMessages.values.filter { !$0.isDeleted && $0.attachment.map { !$0.isComplete } ?? false }
+    }
 
     public func setSyncCursor(_ seq: UInt64, for device: Data) { cursors[device] = seq }
 
