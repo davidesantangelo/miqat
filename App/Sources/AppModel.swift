@@ -20,7 +20,15 @@ final class AppModel {
     private(set) var account: LocalAccount?
     var contacts: [Contact] = []
     var selection: Contact.ID?
-    var messages: [Message] = []
+    /// The loaded part of the open chat, oldest first: the newest page, plus older pages as the user scrolls up.
+    var messages: [Message] = [] {
+        didSet { messageIndex = Dictionary(messages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 }) }
+    }
+    private var messageIndex: [UUID: Int] = [:]
+    private(set) var hasOlderMessages = false
+    private var loadedChat: IdentityKey?
+    private var loadingOlder = false
+    static let pageSize = 60
     var online: Set<IdentityKey> = []
     var unread: [IdentityKey: Int] = [:]
     /// The message being answered, shown above the composer.
@@ -176,9 +184,16 @@ final class AppModel {
         online = await engine.onlineContacts
         if let selection {
             if isChatVisible { try? await engine.markRead(selection) }
-            messages = (try? await engine.messages(with: selection)) ?? []
+            // Keep as many messages as are already on screen, so new events don't drop scrolled-back pages.
+            let limit = loadedChat == selection ? max(Self.pageSize, messages.count) : Self.pageSize
+            let page = (try? await engine.messages(with: selection, limit: limit)) ?? []
+            loadedChat = selection
+            messages = page
+            hasOlderMessages = page.count == limit
         } else {
+            loadedChat = nil
             messages = []
+            hasOlderMessages = false
         }
         unread = (try? await engine.unreadCounts()) ?? [:]
     }
@@ -208,7 +223,18 @@ final class AppModel {
     }
 
     func message(id: UUID) -> Message? {
-        messages.first { $0.id == id }
+        messageIndex[id].map { messages[$0] }
+    }
+
+    /// Prepends the previous page of the open chat.
+    func loadOlderMessages() async {
+        guard let selection, let oldest = messages.first, hasOlderMessages, !loadingOlder else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let page = (try? await engine.messages(with: selection, limit: Self.pageSize, before: oldest)) ?? []
+        guard selection == self.selection else { return }
+        messages.insert(contentsOf: page, at: 0)
+        hasOlderMessages = page.count == Self.pageSize
     }
 
     func setReadReceipts(_ on: Bool) {

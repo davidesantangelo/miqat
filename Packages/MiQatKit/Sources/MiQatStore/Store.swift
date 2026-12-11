@@ -7,6 +7,12 @@ public protocol MessageStore: Sendable {
     func save(_ contact: Contact) async throws
 
     func messages(with contact: IdentityKey) async throws -> [Message]
+    /// The newest `limit` messages older than `before` (or the newest overall), oldest first.
+    func messages(with contact: IdentityKey, limit: Int, before: Message?) async throws -> [Message]
+    /// Outgoing messages not yet acknowledged, oldest first.
+    func pendingMessages(to contact: IdentityKey) async throws -> [Message]
+    /// Clears the unread flag of a chat and returns the ids that were unread.
+    func markAllRead(with contact: IdentityKey) async throws -> [UUID]
     func message(id: UUID) async throws -> Message?
     func save(_ message: Message) async throws
     func unreadCounts() async throws -> [IdentityKey: Int]
@@ -65,6 +71,24 @@ public actor InMemoryStore: MessageStore {
     public func messages(with contact: IdentityKey) -> [Message] {
         storedMessages.values.filter { $0.contact == contact }
             .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
+    }
+
+    public func messages(with contact: IdentityKey, limit: Int, before: Message?) -> [Message] {
+        var all = messages(with: contact)
+        if let before {
+            all = all.filter { ($0.lamport, $0.sentAt) < (before.lamport, before.sentAt) }
+        }
+        return Array(all.suffix(limit))
+    }
+
+    public func pendingMessages(to contact: IdentityKey) -> [Message] {
+        messages(with: contact).filter { $0.direction == .outgoing && $0.status == .pending && !$0.isDeleted }
+    }
+
+    public func markAllRead(with contact: IdentityKey) -> [UUID] {
+        let ids = storedMessages.values.filter { $0.contact == contact && $0.isUnread }.map(\.id)
+        for id in ids { storedMessages[id]?.isUnread = false }
+        return ids
     }
 
     public func message(id: UUID) -> Message? { storedMessages[id] }

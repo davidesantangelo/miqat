@@ -121,6 +121,12 @@ struct ChatView: View {
         VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    if model.hasOlderMessages {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                            .onAppear { Task { await model.loadOlderMessages() } }
+                    }
                     ForEach(model.messages) { message in
                         MessageBubble(
                             message: message,
@@ -250,7 +256,7 @@ struct MessageBubble: View {
                     if message.isDeleted {
                         Text("Message deleted").italic().opacity(0.7)
                     } else {
-                        ForEach(Array(MessageMarkup.blocks(message.text).enumerated()), id: \.offset) { _, block in
+                        ForEach(Array(RenderCache.blocks(message.text).enumerated()), id: \.offset) { _, block in
                             switch block {
                             case .text(let text):
                                 Text(Self.markdown(text))
@@ -307,10 +313,7 @@ struct MessageBubble: View {
     }
 
     static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(text)
+        RenderCache.markdown(text)
     }
 }
 
@@ -393,7 +396,7 @@ struct CodeBlockView: View {
 
     private var highlighted: AttributedString {
         var result = AttributedString()
-        for segment in CodeHighlighter.highlight(code, language: language) {
+        for segment in RenderCache.highlight(code, language: language) {
             var part = AttributedString(segment.text)
             part.foregroundColor = color(for: segment.kind)
             result += part

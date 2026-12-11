@@ -53,3 +53,7 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 ## Status
 
 Two Macs can chat end to end encrypted on the same network (M2) and across the internet (M4), with persistence, replies, reactions, edits, read receipts and search (M3). On launch MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and renews the mapping every 30 minutes; Settings shows whether the Mac is reachable, and warns about carrier-grade NAT. Each Mac tells its contacts where it can be reached with a signed address record, so a contact whose address changes stays reachable. Group chats (M5) are next.
+
+## Performance
+
+MiQat is meant to stay small and fast: native SwiftUI, CryptoKit and SQLite, and no web views or embedded JavaScript. A chat loads its newest 60 messages and older pages only as you scroll up. Parsed Markdown and highlighted code are cached in an `NSCache` that the system can empty under memory pressure. Search uses an FTS5 index that shares each message's rowid, so status, read and reaction updates never rewrite the index. With nothing to send, the app does no polling. CI fails if a page of a 5,000-message chat takes more than 50 ms, or a search more than 100 ms.
