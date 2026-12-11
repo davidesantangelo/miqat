@@ -11,7 +11,7 @@ import Testing
         try AccountStore(secrets: InMemorySecretStore()).create(displayName: name).account
     }
 
-    func waitUntil(timeout: Duration = .seconds(10), _ condition: () async throws -> Bool) async throws -> Bool {
+    func waitUntil(timeout: Duration = .seconds(20), _ condition: () async throws -> Bool) async throws -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if try await condition() { return true }
@@ -55,7 +55,7 @@ import Testing
         #expect(reply)
     }
 
-    @Test func messagesQueuedOfflineAreDeliveredOnConnect() async throws {
+    @Test func messagesQueuedOfflineAreDeliveredWhenPeerComesOnline() async throws {
         let alice = try makeAccount("Alice"), bob = try makeAccount("Bob")
         let aliceEngine = Engine(store: InMemoryStore()), bobEngine = Engine(store: InMemoryStore())
         defer { Task { await aliceEngine.stop(); await bobEngine.stop() } }
@@ -67,8 +67,9 @@ import Testing
         try await bobEngine.addContact(from: Invite.parse(invite.link))
         try await bobEngine.send("Sent while you were away", to: alice.identity.publicKey)
 
+        // Bob's engine keeps retrying with backoff and delivers once Alice is up.
+        try await Task.sleep(for: .seconds(1))
         try await aliceEngine.start(account: alice, port: port, bonjour: false)
-        await bobEngine.connect(to: alice.identity.publicKey)
 
         let received = try await waitUntil {
             try await aliceEngine.messages(with: bob.identity.publicKey).contains { $0.text == "Sent while you were away" }

@@ -34,6 +34,8 @@ public actor Engine {
     private var channels: [IdentityKey: SecureChannel] = [:]
     private var connecting: Set<IdentityKey> = []
     private var nearby: [IdentityKey: NWEndpoint] = [:]
+    private var retryDelay: [IdentityKey: Duration] = [:]
+    static let maxRetryDelay: Duration = .seconds(60)
     public private(set) var listeningPort: UInt16?
 
     public nonisolated let events: AsyncStream<EngineEvent>
@@ -172,6 +174,20 @@ public actor Engine {
                 }
             }
         }
+        await scheduleRetry(for: id)
+    }
+
+    /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
+    private func scheduleRetry(for id: IdentityKey) async {
+        guard let messages = try? await store.messages(with: id),
+              messages.contains(where: { $0.direction == .outgoing && $0.status == .pending })
+        else { return }
+        let delay = retryDelay[id] ?? .seconds(1)
+        retryDelay[id] = min(delay * 2, Self.maxRetryDelay)
+        Task {
+            try? await Task.sleep(for: delay)
+            await self.connect(to: id)
+        }
     }
 
     func accept(_ connection: FramedConnection) async {
@@ -214,6 +230,7 @@ public actor Engine {
         let id = channel.remoteIdentity
         if let old = channels[id], old !== channel { old.close() }
         channels[id] = channel
+        retryDelay[id] = nil
         sink.yield(.presenceChanged(id, online: true))
         Task { await self.receiveLoop(channel) }
         await flushPending(to: id)
