@@ -21,6 +21,8 @@ targets:
         product: MiQatEngine
       - package: MiQatKit
         product: MiQatCore
+      - package: MiQatKit
+        product: MiQatCrypto
     entitlements:
       path: App/MiQat.entitlements
       properties:
@@ -32,7 +34,7 @@ targets:
       properties:
         CFBundleDisplayName: MiQat
         LSApplicationCategoryType: public.app-category.social-networking
-        NSLocalNetworkUsageDescription: MiQat usa la rete locale per trovare i tuoi contatti sullo stesso Wi-Fi.
+        NSLocalNetworkUsageDescription: MiQat uses the local network to find your contacts on the same Wi-Fi.
         NSBonjourServices: [_miqat._tcp]
         CFBundleURLTypes:
           - CFBundleURLName: com.miqat.invite

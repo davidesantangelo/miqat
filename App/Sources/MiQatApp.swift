@@ -8,15 +8,35 @@ struct MiQatApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .environment(model)
+                .onOpenURL { model.handle(url: $0) }
+                .frame(minWidth: 720, minHeight: 480)
         }
         .windowToolbarStyle(.unified)
 
         MenuBarExtra("MiQat", systemImage: "bubble.left.and.bubble.right") {
-            Button("Apri MiQat") { NSApp.activate() }
+            Button("Open MiQat") { NSApp.activate() }
             Divider()
-            Button("Esci") { NSApp.terminate(nil) }
+            Button("Quit") { NSApp.terminate(nil) }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        switch model.phase {
+        case .loading:
+            ProgressView()
+        case .onboarding:
+            OnboardingView()
+        case .ready:
+            ContentView()
+        case .failed(let message):
+            ContentUnavailableView("MiQat can't start", systemImage: "exclamationmark.triangle",
+                                   description: Text(message))
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import MiQatCore
+import MiQatCrypto
 import MiQatEngine
 import MiQatStore
 import Observation
@@ -7,22 +8,103 @@ import Observation
 @MainActor
 @Observable
 final class AppModel {
+    enum Phase {
+        case loading
+        case onboarding
+        case ready
+        case failed(String)
+    }
+
+    private(set) var phase: Phase = .loading
+    private(set) var account: LocalAccount?
     var contacts: [Contact] = []
     var selection: Contact.ID?
     var messages: [Message] = []
 
+    /// An invite opened from a link, waiting for the user to confirm.
+    var pendingInvite: Invite?
+    var inviteError: String?
+
+    private let accounts: AccountStore
     private let engine: Engine
 
-    init() {
-        let demo = Contact(id: IdentityKey(rawValue: Data(repeating: 1, count: 32)), displayName: "Demo")
-        engine = Engine(store: InMemoryStore(contacts: [demo]))
-        Task { await reload() }
+    init(secrets: SecretStore = KeychainSecretStore(service: "com.miqat.MiQat")) {
+        accounts = AccountStore(secrets: secrets)
+        engine = Engine(store: InMemoryStore())
+        do {
+            account = try accounts.load()
+            phase = account == nil ? .onboarding : .ready
+        } catch {
+            phase = .failed("The Keychain could not be read (\(error)).")
+        }
     }
+
+    // MARK: Onboarding
+
+    /// Creates a new identity and returns the 24 recovery words to show once.
+    func createAccount(displayName: String) throws -> [String] {
+        let (created, words) = try accounts.create(displayName: displayName)
+        account = created
+        return words
+    }
+
+    /// Called after the user has confirmed the recovery words.
+    func finishOnboarding() {
+        phase = .ready
+    }
+
+    func restoreAccount(phrase: String, displayName: String) throws {
+        let words = phrase.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+        account = try accounts.restore(words: words, displayName: displayName)
+        phase = .ready
+    }
+
+    func recoveryWords() -> [String] {
+        (try? accounts.recoveryWords()) ?? []
+    }
+
+    // MARK: Invites and contacts
+
+    func makeInvite() throws -> Invite {
+        guard let account else { throw InviteError.malformed }
+        return try account.invite()
+    }
+
+    func handle(url: URL) {
+        open(inviteText: url.absoluteString)
+    }
+
+    func open(inviteText: String) {
+        do {
+            let invite = try Invite.parse(inviteText)
+            if invite.payload.identityKey == account?.identity.publicKey.rawValue {
+                inviteError = "This is your own invite."
+                return
+            }
+            pendingInvite = invite
+            inviteError = nil
+        } catch {
+            inviteError = Self.describe(error)
+        }
+    }
+
+    func acceptPendingInvite() async {
+        guard let invite = pendingInvite else { return }
+        pendingInvite = nil
+        if let contact = try? await engine.addContact(from: invite) {
+            await reload()
+            selection = contact.id
+        }
+    }
+
+    // MARK: Chat
 
     func reload() async {
         contacts = (try? await engine.contacts()) ?? []
         if let selection {
             messages = (try? await engine.messages(with: selection)) ?? []
+        } else {
+            messages = []
         }
     }
 
@@ -30,5 +112,18 @@ final class AppModel {
         guard let selection, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         _ = try? await engine.send(text, to: selection)
         await reload()
+    }
+
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case InviteError.expired: "This invite has expired. Ask for a new one."
+        case InviteError.badSignature, InviteError.badDeviceCertificate: "This invite has been tampered with."
+        case InviteError.unsupportedVersion: "This invite comes from a newer version of MiQat."
+        case InviteError.malformed: "This doesn't look like a MiQat invite."
+        case MnemonicError.wrongWordCount(let n): "The recovery key has 24 words; you entered \(n)."
+        case MnemonicError.unknownWord(let w): "“\(w)” is not a recovery key word. Check the spelling."
+        case MnemonicError.badChecksum: "These words don't form a valid recovery key. Check their order."
+        default: error.localizedDescription
+        }
     }
 }
