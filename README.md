@@ -44,12 +44,12 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 | M0 ✅ | Foundations: package, app skeleton, CI |
 | M1 ✅ | Identity and invites: 24-word recovery key, Keychain, signed invite link and QR, onboarding |
 | M2 ✅ | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
-| M3 | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
-| M4 | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
+| M3 ✅ | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
+| M4 ✅ | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
 | M5 | Group chats: signed membership chain, fan-out delivery, mentions (up to 50 members) |
 | M6 | Attachments and notifications: chunked files and voice notes, sender-generated link previews, quick reply |
 | M7 | Later: store-and-forward through friends, hole punching, Double Ratchet or MLS, large groups |
 
 ## Status
 
-Two Macs on the same network can chat end to end encrypted (M2). M3 adds persistence, replies, reactions, edits, read receipts and search. Internet reachability (M4) is next.
+Two Macs can chat end to end encrypted on the same network (M2) and across the internet (M4), with persistence, replies, reactions, edits, read receipts and search (M3). On launch MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and renews the mapping every 30 minutes; Settings shows whether the Mac is reachable, and warns about carrier-grade NAT. Each Mac tells its contacts where it can be reached with a signed address record, so a contact whose address changes stays reachable. Group chats (M5) are next.

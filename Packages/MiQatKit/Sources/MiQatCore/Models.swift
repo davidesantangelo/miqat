@@ -32,14 +32,17 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     /// X25519 public keys of the contact's Macs, each certified by their identity.
     public var deviceKeys: [Data]
     public var isVerified: Bool
+    /// Sequence number of the newest signed address record applied to `endpoints`.
+    public var addressSequence: UInt64
 
     public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
-                deviceKeys: [Data] = [], isVerified: Bool = false) {
+                deviceKeys: [Data] = [], isVerified: Bool = false, addressSequence: UInt64 = 0) {
         self.id = id
         self.displayName = displayName
         self.endpoints = endpoints
         self.deviceKeys = deviceKeys
         self.isVerified = isVerified
+        self.addressSequence = addressSequence
     }
 }
 

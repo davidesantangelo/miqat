@@ -25,8 +25,8 @@ import Testing
         let aliceEngine = Engine(store: InMemoryStore()), bobEngine = Engine(store: InMemoryStore())
         defer { Task { await aliceEngine.stop(); await bobEngine.stop() } }
 
-        let alicePort = try await aliceEngine.start(account: alice, bonjour: false)
-        try await bobEngine.start(account: bob, bonjour: false)
+        let alicePort = try await aliceEngine.start(account: alice, bonjour: false, portMapping: false)
+        try await bobEngine.start(account: bob, bonjour: false, portMapping: false)
 
         // Bob opens Alice's invite, which points at her loopback port.
         let invite = try alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: alicePort, kind: .lan)])
@@ -53,6 +53,16 @@ import Testing
             try await bobEngine.messages(with: alice.identity.publicKey).contains { $0.text == "Ciao Bob" }
         }
         #expect(reply)
+
+        // Each side sends a signed address record on connect, and the other applies it.
+        let learned = try await waitUntil {
+            let bobSees = try await bobEngine.contacts().first?.addressSequence ?? 0
+            let aliceSees = try await aliceEngine.contacts().first?.addressSequence ?? 0
+            return bobSees > 0 && aliceSees > 0
+        }
+        #expect(learned)
+        let aliceForBob = try await bobEngine.contacts().first
+        #expect(aliceForBob?.endpoints.contains(Endpoint(host: "127.0.0.1", port: alicePort, kind: .lan)) == true)
     }
 
     @Test func messagesQueuedOfflineAreDeliveredWhenPeerComesOnline() async throws {
@@ -63,13 +73,13 @@ import Testing
         // Bob knows Alice's port in advance but Alice is not listening yet.
         let port = UInt16.random(in: 50000...60000)
         let invite = try alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: port, kind: .lan)])
-        try await bobEngine.start(account: bob, bonjour: false)
+        try await bobEngine.start(account: bob, bonjour: false, portMapping: false)
         try await bobEngine.addContact(from: Invite.parse(invite.link))
         try await bobEngine.send("Sent while you were away", to: alice.identity.publicKey)
 
         // Bob's engine keeps retrying with backoff and delivers once Alice is up.
         try await Task.sleep(for: .seconds(1))
-        try await aliceEngine.start(account: alice, port: port, bonjour: false)
+        try await aliceEngine.start(account: alice, port: port, bonjour: false, portMapping: false)
 
         let received = try await waitUntil {
             try await aliceEngine.messages(with: bob.identity.publicKey).contains { $0.text == "Sent while you were away" }

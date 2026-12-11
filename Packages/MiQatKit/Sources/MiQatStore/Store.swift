@@ -29,6 +29,7 @@ extension Contact {
             merged.deviceKeys.append(key)
         }
         merged.isVerified = isVerified || newer.isVerified
+        merged.addressSequence = Swift.max(addressSequence, newer.addressSequence)
         return merged
     }
 }

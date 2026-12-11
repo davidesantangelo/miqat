@@ -31,6 +31,7 @@ let package = Package(
             dependencies: ["MiQatCrypto"],
             resources: [.copy("Resources/noise-ik-vector.json")]
         ),
+        .testTarget(name: "MiQatNetTests", dependencies: ["MiQatNet", "MiQatCore"]),
         .testTarget(name: "MiQatEngineTests", dependencies: ["MiQatEngine", "MiQatCrypto", "MiQatStore", "MiQatCore"]),
     ]
 )
