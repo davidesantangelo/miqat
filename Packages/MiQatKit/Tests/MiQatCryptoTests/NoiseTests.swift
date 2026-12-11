@@ -102,7 +102,7 @@ private func hex(_ s: String) -> Data {
         _ = try initiator.readMessage(try responder.writeMessage())
         var i = try initiator.transport(), r = try responder.transport()
         var c = try i.encrypt(Data("hello".utf8))
-        c[0] ^= 0x01
+        c[c.startIndex] ^= 0x01
         #expect(throws: NoiseError.decryptionFailed) { try r.decrypt(c) }
     }
 }

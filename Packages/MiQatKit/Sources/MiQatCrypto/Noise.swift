@@ -32,7 +32,8 @@ public struct NoiseCipherState: Sendable {
                                       nonce: ChaChaPoly.Nonce(data: Self.nonceData(nonce)),
                                       authenticating: ad)
         nonce += 1
-        return box.ciphertext + box.tag
+        // SealedBox.ciphertext is a slice of the combined box; rebase it so indices start at 0.
+        return Data(box.ciphertext) + Data(box.tag)
     }
 
     mutating func decrypt(ad: Data, ciphertext: Data) throws -> Data {
