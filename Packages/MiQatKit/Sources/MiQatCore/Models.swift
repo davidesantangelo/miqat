@@ -29,12 +29,16 @@ public struct Contact: Identifiable, Hashable, Sendable, Codable {
     public var id: IdentityKey
     public var displayName: String
     public var endpoints: [Endpoint]
+    /// X25519 public keys of the contact's Macs, each certified by their identity.
+    public var deviceKeys: [Data]
     public var isVerified: Bool
 
-    public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [], isVerified: Bool = false) {
+    public init(id: IdentityKey, displayName: String, endpoints: [Endpoint] = [],
+                deviceKeys: [Data] = [], isVerified: Bool = false) {
         self.id = id
         self.displayName = displayName
         self.endpoints = endpoints
+        self.deviceKeys = deviceKeys
         self.isVerified = isVerified
     }
 }

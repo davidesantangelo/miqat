@@ -1,0 +1,40 @@
+import Foundation
+import Testing
+@testable import MiQatCrypto
+
+@Suite struct AccountTests {
+    @Test func createThenLoad() throws {
+        let store = AccountStore(secrets: InMemorySecretStore())
+        #expect(try store.load() == nil)
+
+        let (account, words) = try store.create(displayName: "Davide")
+        #expect(words.count == 24)
+
+        let loaded = try #require(try store.load())
+        #expect(loaded.identity.publicKey == account.identity.publicKey)
+        #expect(loaded.device.agreementKey.publicKey.rawRepresentation
+                == account.device.agreementKey.publicKey.rawRepresentation)
+        #expect(loaded.displayName == "Davide")
+        #expect(try store.recoveryWords() == words)
+    }
+
+    @Test func restoreOnAnotherMacKeepsIdentityWithNewDevice() throws {
+        let first = AccountStore(secrets: InMemorySecretStore())
+        let (original, words) = try first.create(displayName: "Davide")
+
+        let second = AccountStore(secrets: InMemorySecretStore())
+        let restored = try second.restore(words: words, displayName: "Davide (MacBook)")
+
+        #expect(restored.identity.publicKey == original.identity.publicKey)
+        #expect(restored.device.agreementKey.publicKey.rawRepresentation
+                != original.device.agreementKey.publicKey.rawRepresentation)
+        #expect(restored.identity.fingerprint == original.identity.fingerprint)
+    }
+
+    @Test func resetRemovesEverything() throws {
+        let store = AccountStore(secrets: InMemorySecretStore())
+        _ = try store.create(displayName: "Davide")
+        try store.reset()
+        #expect(try store.load() == nil)
+    }
+}

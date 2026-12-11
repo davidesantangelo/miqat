@@ -41,13 +41,15 @@ The Xcode project is not checked in; regenerate it from `project.yml`.
 
 | Milestone | Goal |
 | --- | --- |
-| M0 | Foundations: package, app skeleton, CI |
-| M1 | Identity and invites: 24-word recovery key, signed invite link and QR, onboarding |
-| M2 | Encrypted LAN chat: TCP listener, Bonjour, Noise IK |
-| M3 | Persistence and offline: GRDB, outbox, retries, acks and sync |
+| M0 ✅ | Foundations: package, app skeleton, CI |
+| M1 | Identity and invites: 24-word recovery key, Keychain, signed invite link and QR, onboarding |
+| M2 | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
+| M3 | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
 | M4 | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
-| M5 | Later: store-and-forward through friends, hole punching, Double Ratchet, attachments |
+| M5 | Group chats: signed membership chain, fan-out delivery, mentions (up to 50 members) |
+| M6 | Attachments and notifications: chunked files and voice notes, sender-generated link previews, quick reply |
+| M7 | Later: store-and-forward through friends, hole punching, Double Ratchet or MLS, large groups |
 
 ## Status
 
-Milestone M0. No networking or encryption feature is usable yet.
+Milestone M1 in progress: identity, recovery key and invites. Messages are not sent over the network yet.

@@ -23,6 +23,14 @@ public actor Engine {
 
     public func contacts() async throws -> [Contact] { try await store.contacts() }
 
+    /// Adds (or updates) the contact described by a verified invite.
+    @discardableResult
+    public func addContact(from invite: Invite) async throws -> Contact {
+        let contact = invite.contact
+        try await store.save(contact)
+        return contact
+    }
+
     public func messages(with contact: IdentityKey) async throws -> [Message] {
         try await store.messages(with: contact)
     }
