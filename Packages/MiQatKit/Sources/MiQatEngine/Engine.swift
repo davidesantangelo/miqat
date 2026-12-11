@@ -140,14 +140,14 @@ public actor Engine {
         reachability = result
         sink.yield(.reachabilityChanged(result))
         // Contacts online now learn the new address; the rest get it when they next connect.
-        for channel in channels.values { sendAddress(over: channel) }
+        for channel in channels.values { await sendAddress(over: channel) }
     }
 
-    private func sendAddress(over channel: SecureChannel) {
+    private func sendAddress(over channel: SecureChannel) async {
         guard let account,
               let record = try? AddressRecord.create(identity: account.identity, endpoints: localEndpoints())
         else { return }
-        try? channel.send(Self.encode(.address(record)))
+        try? await channel.send(Self.encode(.address(record)))
     }
 
     /// Applies a signed address record if it is newer than the last one seen from that contact.
@@ -373,7 +373,7 @@ public actor Engine {
         channels[id] = channel
         retryDelay[id] = nil
         sink.yield(.presenceChanged(id, online: true))
-        sendAddress(over: channel)
+        await sendAddress(over: channel)
         Task { await self.receiveLoop(channel) }
         await flushPending(to: id)
     }
