@@ -82,6 +82,9 @@ public actor Engine {
     var prekeyTask: Task<SignedPrekey?, Never>?
     var pendingAcks: [IdentityKey: [UUID]] = [:]
     private var connecting: Set<IdentityKey> = []
+    /// Incoming handshakes in progress, capped so a flood of silent connections can't pile up.
+    private var handshakes = 0
+    static let maxHandshakes = 32
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
     static let maxRetryDelay: Duration = .seconds(60)
@@ -363,26 +366,59 @@ public actor Engine {
         if let endpoint = nearby[id] {
             targets.append { FramedConnection(endpoint: endpoint) }
         }
-        for endpoint in contact.endpoints {
+        for endpoint in contact.endpoints.prefix(8) {
             targets.append { FramedConnection(host: endpoint.host, port: endpoint.port) }
         }
+        // Every address is tried at once and the first handshake wins, so a dead address
+        // doesn't hold up a live one. Each address tries the device keys one after another.
+        let keys = Array(contact.deviceKeys.prefix(4))
+        let lanes = targets.map { make in keys.map { (make(), $0) } }
+        if let channel = await dialFirst(lanes, expecting: id, account: account) {
+            await register(channel)
+            return
+        }
+        await scheduleRetry(for: id)
+    }
 
-        for makeConnection in targets {
-            for deviceKey in contact.deviceKeys {
-                let connection = makeConnection()
-                do {
-                    try await connection.start(timeout: .seconds(5))
-                    let channel = try await SecureChannel.initiate(over: connection, account: account,
-                                                                   remoteDeviceKey: deviceKey)
-                    guard channel.remoteIdentity == id else { channel.close(); continue }
-                    await register(channel)
-                    return
-                } catch {
-                    connection.cancel()
+    /// Runs the lanes in parallel and returns the first channel to the expected identity.
+    private func dialFirst(_ lanes: [[(FramedConnection, Data)]], expecting id: IdentityKey,
+                           account: LocalAccount) async -> SecureChannel? {
+        guard !lanes.isEmpty else { return nil }
+        let race = DialRace(lanes: lanes.count)
+        return await withCheckedContinuation { continuation in
+            race.start(continuation)
+            for lane in lanes {
+                Task {
+                    for (connection, deviceKey) in lane {
+                        guard !race.isDecided else { break }
+                        do {
+                            try await connection.start(timeout: .seconds(5))
+                            let channel = try await Self.withDeadline(on: connection) {
+                                try await SecureChannel.initiate(over: connection, account: account,
+                                                                 remoteDeviceKey: deviceKey)
+                            }
+                            guard channel.remoteIdentity == id else { channel.close(); continue }
+                            race.offer(channel)
+                            return
+                        } catch {
+                            connection.cancel()
+                        }
+                    }
+                    race.laneFailed()
                 }
             }
         }
-        await scheduleRetry(for: id)
+    }
+
+    /// Closes the connection if the handshake hasn't finished in time, so a silent peer can't hold it open.
+    static func withDeadline<T: Sendable>(on connection: FramedConnection, seconds: Int = 10,
+                                          _ body: @Sendable () async throws -> T) async throws -> T {
+        let timer = Task {
+            try await Task.sleep(for: .seconds(seconds))
+            connection.cancel()
+        }
+        defer { timer.cancel() }
+        return try await body()
     }
 
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
@@ -400,10 +436,14 @@ public actor Engine {
     }
 
     func accept(_ connection: FramedConnection) async {
-        guard let account else { connection.cancel(); return }
+        guard let account, handshakes < Self.maxHandshakes else { connection.cancel(); return }
+        handshakes += 1
+        defer { handshakes -= 1 }
         do {
             try await connection.start()
-            let channel = try await SecureChannel.accept(over: connection, account: account)
+            let channel = try await Self.withDeadline(on: connection) {
+                try await SecureChannel.accept(over: connection, account: account)
+            }
             let id = channel.remoteIdentity
             // My own identity on another device is a sibling Mac; the same device is a loop.
             guard channel.remoteDeviceKey != account.device.agreementKey.publicKey.rawRepresentation
@@ -659,5 +699,42 @@ extension JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         return decoder
+    }
+}
+
+/// The first channel offered wins; later ones are closed. Resumes with nil once every lane failed.
+final class DialRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<SecureChannel?, Never>?
+    private var remaining: Int
+    private var decided = false
+
+    init(lanes: Int) { remaining = lanes }
+
+    var isDecided: Bool { lock.withLock { decided } }
+
+    func start(_ continuation: CheckedContinuation<SecureChannel?, Never>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    func offer(_ channel: SecureChannel) {
+        let winner: CheckedContinuation<SecureChannel?, Never>? = lock.withLock {
+            guard !decided else { return nil }
+            decided = true
+            defer { continuation = nil }
+            return continuation
+        }
+        if let winner { winner.resume(returning: channel) } else { channel.close() }
+    }
+
+    func laneFailed() {
+        let loser: CheckedContinuation<SecureChannel?, Never>? = lock.withLock {
+            remaining -= 1
+            guard remaining == 0, !decided else { return nil }
+            decided = true
+            defer { continuation = nil }
+            return continuation
+        }
+        loser?.resume(returning: nil)
     }
 }
