@@ -10,7 +10,7 @@ struct ContentView: View {
         @Bindable var model = model
         NavigationSplitView {
             List(model.contacts, selection: $model.selection) { contact in
-                Label(contact.displayName, systemImage: "person.crop.circle")
+                ContactRow(contact: contact, online: model.online.contains(contact.id))
                     .tag(contact.id)
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
@@ -21,8 +21,8 @@ struct ContentView: View {
                 }
             }
         } detail: {
-            if model.selection != nil {
-                ChatView()
+            if let contact = model.contacts.first(where: { $0.id == model.selection }) {
+                ChatView(contact: contact)
             } else {
                 ContentUnavailableView {
                     Label("No chat selected", systemImage: "bubble.left.and.bubble.right")
@@ -42,8 +42,30 @@ struct ContentView: View {
     }
 }
 
+struct ContactRow: View {
+    let contact: Contact
+    let online: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Circle()
+                    .fill(online ? Color.green : Color.gray.opacity(0.6))
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(.background, lineWidth: 1.5))
+            }
+            Text(contact.displayName)
+        }
+        .help(online ? "Connected directly" : "Offline: messages will be sent when you both are online")
+    }
+}
+
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    let contact: Contact
     @State private var draft = ""
 
     var body: some View {
@@ -58,19 +80,23 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
 
-            HStack {
-                TextField("Message", text: $draft)
+            HStack(alignment: .bottom) {
+                TextField("Message", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
+                    .lineLimit(1...8)
                     .onSubmit(send)
                 Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .font(.title2)
                     .foregroundStyle(.tint)
+                    .keyboardShortcut(.return, modifiers: .command)
             }
             .padding(12)
             .background(.bar)
         }
+        .navigationTitle(contact.displayName)
+        .navigationSubtitle(model.online.contains(contact.id) ? "Connected" : "Offline")
     }
 
     private func send() {
@@ -87,13 +113,94 @@ struct MessageBubble: View {
         let outgoing = message.direction == .outgoing
         HStack {
             if outgoing { Spacer(minLength: 60) }
-            Text(message.text)
+            VStack(alignment: outgoing ? .trailing : .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(MessageMarkup.blocks(message.text).enumerated()), id: \.offset) { _, block in
+                        switch block {
+                        case .text(let text):
+                            Text(Self.markdown(text))
+                                .textSelection(.enabled)
+                        case .code(let language, let code):
+                            CodeBlockView(language: language, code: code)
+                        }
+                    }
+                }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(outgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary),
                             in: .rect(cornerRadius: 16))
                 .foregroundStyle(outgoing ? .white : .primary)
+
+                if outgoing {
+                    Label(message.status == .pending ? "Waiting" : "Delivered",
+                          systemImage: message.status == .pending ? "clock" : "checkmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if !outgoing { Spacer(minLength: 60) }
+        }
+    }
+
+    static func markdown(_ text: String) -> AttributedString {
+        (try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(text)
+    }
+}
+
+struct CodeBlockView: View {
+    let language: String?
+    let code: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language ?? "code").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Button("Copy", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            ScrollView(.horizontal) {
+                Text(highlighted)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+            }
+        }
+        .background(colorScheme == .dark ? Color.black.opacity(0.35) : Color.white.opacity(0.9),
+                    in: .rect(cornerRadius: 10))
+        .foregroundStyle(.primary)
+        .environment(\.colorScheme, colorScheme)
+    }
+
+    private var highlighted: AttributedString {
+        var result = AttributedString()
+        for segment in CodeHighlighter.highlight(code, language: language) {
+            var part = AttributedString(segment.text)
+            part.foregroundColor = color(for: segment.kind)
+            result += part
+        }
+        return result
+    }
+
+    private func color(for kind: CodeHighlighter.Kind) -> Color {
+        switch kind {
+        case .plain: .primary
+        case .keyword: .pink
+        case .string: colorScheme == .dark ? .orange : .red
+        case .comment: .secondary
+        case .number: .purple
+        case .type: .teal
         }
     }
 }
