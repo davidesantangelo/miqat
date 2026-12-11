@@ -28,7 +28,7 @@ public enum Mnemonic {
     )
 
     public static func words(for seed: RecoverySeed) -> [String] {
-        let checksum = SHA256.hash(data: seed.bytes).first!
+        let checksum = checksumByte(seed.bytes)
         let bytes = [UInt8](seed.bytes) + [checksum] // 264 bits
         var words: [String] = []
         words.reserveCapacity(wordCount)
@@ -64,7 +64,12 @@ public enum Mnemonic {
             }
         }
         let entropy = Data(bytes[0..<32])
-        guard SHA256.hash(data: entropy).first == bytes[32] else { throw MnemonicError.badChecksum }
+        guard checksumByte(entropy) == bytes[32] else { throw MnemonicError.badChecksum }
         return try RecoverySeed(bytes: entropy)
+    }
+
+    /// First byte of SHA-256: the 8 checksum bits for 256 bits of entropy.
+    static func checksumByte(_ entropy: Data) -> UInt8 {
+        Array(SHA256.hash(data: entropy))[0]
     }
 }
