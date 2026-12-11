@@ -1,36 +1,53 @@
 # MiQat
 
-App macOS per messaggi peer-to-peer cifrati end-to-end, senza server in mezzo.
-Ogni Mac è sia client sia server; il primo contatto avviene con un codice invito.
+A macOS app for end-to-end encrypted, peer-to-peer messaging with no servers in the middle.
+Every Mac is both client and server; the first contact is made by exchanging an invite code.
 
-Architettura: [documento di progetto](https://claude.ai/artifact/DbG6dP4rUaf6joNwA8knmj).
+## How it works
 
-## Struttura
+- **Pure peer-to-peer.** No relay, signaling, STUN or directory server. Each Mac listens on a port and connects directly to its contacts.
+- **Works over the internet.** The port is opened on the home router with PCP, NAT-PMP or UPnP; IPv6 is used directly where available. Bonjour finds contacts on the same local network.
+- **End-to-end encrypted.** Live connections use the Noise protocol (`Noise_IK_25519_ChaChaPoly_SHA256`) built on CryptoKit.
+- **No accounts.** A user is their public key. At sign-up the app shows a 24-word recovery key; the same words restore the same identity on another Mac.
+- **Honest limits.** If both peers are behind carrier-grade NAT with no IPv6 and no mutual contact, a direct connection is not possible, and the app says so.
 
-| Percorso | Contenuto |
+## Project layout
+
+| Path | Contents |
 | --- | --- |
-| `App/` | App SwiftUI (finestra a due colonne + barra dei menu) |
-| `Packages/MiQatKit/` | Pacchetto SwiftPM con la logica |
-| `MiQatCore` | Modelli: contatti, messaggi, endpoint, orologio Lamport |
-| `MiQatCrypto` | Identità da chiave di recupero, chiavi di dispositivo, fingerprint (Noise e HPKE in arrivo) |
-| `MiQatNet` | Listener, Bonjour, port mapping PCP/NAT-PMP/UPnP |
-| `MiQatStore` | Persistenza (in memoria ora, GRDB in M3) |
-| `MiQatEngine` | Consegna, retry, sync, gossip degli indirizzi |
+| `App/` | SwiftUI app (two-column window + menu bar extra) |
+| `Packages/MiQatKit/` | Swift package with all the logic |
+| `MiQatCore` | Models: contacts, messages, endpoints, Lamport clock |
+| `MiQatCrypto` | Identity derived from the recovery key, device keys, fingerprints (Noise and HPKE coming) |
+| `MiQatNet` | Listener, Bonjour, PCP/NAT-PMP/UPnP port mapping |
+| `MiQatStore` | Persistence (in memory for now, GRDB in M3) |
+| `MiQatEngine` | Delivery, retries, sync, address gossip |
 
-## Sviluppo
+## Development
 
-Requisiti: macOS 15+, Xcode 16+, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Requirements: macOS 15+, Xcode 16+, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 brew install xcodegen
-xcodegen            # genera MiQat.xcodeproj da project.yml
+xcodegen            # generates MiQat.xcodeproj from project.yml
 open MiQat.xcodeproj
 
 cd Packages/MiQatKit && swift test
 ```
 
-Il progetto Xcode non è versionato: si rigenera da `project.yml`.
+The Xcode project is not checked in; regenerate it from `project.yml`.
 
-## Stato
+## Roadmap
 
-Milestone M0 (fondamenta). Nessuna funzione di rete o cifratura è ancora pronta all'uso.
+| Milestone | Goal |
+| --- | --- |
+| M0 | Foundations: package, app skeleton, CI |
+| M1 | Identity and invites: 24-word recovery key, signed invite link and QR, onboarding |
+| M2 | Encrypted LAN chat: TCP listener, Bonjour, Noise IK |
+| M3 | Persistence and offline: GRDB, outbox, retries, acks and sync |
+| M4 | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
+| M5 | Later: store-and-forward through friends, hole punching, Double Ratchet, attachments |
+
+## Status
+
+Milestone M0. No networking or encryption feature is usable yet.
