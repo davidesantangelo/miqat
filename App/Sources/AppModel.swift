@@ -116,10 +116,12 @@ final class AppModel {
         let chosenPort = port
         let receipts = readReceipts
         let previews = linkPreviews
+        let postino = actsAsPostino
         Notifier.shared.setUp(model: self)
         Task {
             await engine.setSendsReadReceipts(receipts)
             await engine.setSendsLinkPreviews(previews)
+            await engine.setActsAsPostino(postino)
             do {
                 try await engine.start(account: account, port: chosenPort)
             } catch {
@@ -340,6 +342,14 @@ final class AppModel {
         UserDefaults.standard.set(!on, forKey: "linkPreviewsOff")
         let engine = self.engine
         Task { await engine.setSendsLinkPreviews(on) }
+    }
+
+    var actsAsPostino: Bool { UserDefaults.standard.bool(forKey: "actsAsPostino") }
+
+    func setActsAsPostino(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "actsAsPostino")
+        let engine = self.engine
+        Task { await engine.setActsAsPostino(on) }
     }
 
     var notificationsOn: Bool { !UserDefaults.standard.bool(forKey: "notificationsOff") }

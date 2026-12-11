@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var showWords = false
     @State private var notifications = true
     @State private var linkPreviews = true
+    @State private var postino = false
 
     var body: some View {
         Form {
@@ -26,6 +27,10 @@ struct SettingsView: View {
             }
             Section("Connectivity") {
                 ReachabilityRow(reachability: model.reachability, port: model.listeningPort)
+                Toggle("Hold messages for my contacts", isOn: $postino)
+                    .onChange(of: postino) { model.setActsAsPostino(postino) }
+                Text("While your Mac is on, it keeps sealed messages between your contacts who are offline (up to 50 MB, 7 days). You can't read them.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Identity") {
                 if let account = model.account {
@@ -48,6 +53,7 @@ struct SettingsView: View {
             readReceipts = model.readReceipts
             notifications = model.notificationsOn
             linkPreviews = model.linkPreviews
+            postino = model.actsAsPostino
         }
     }
 }
