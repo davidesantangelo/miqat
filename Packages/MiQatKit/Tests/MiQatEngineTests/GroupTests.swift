@@ -30,7 +30,7 @@ import Testing
 
         let alicePort = try await aliceEngine.start(account: alice, bonjour: false, portMapping: false)
         try await bobEngine.start(account: bob, bonjour: false, portMapping: false)
-        let carolPort = try await carolEngine.start(account: carol, bonjour: false, portMapping: false)
+        try await carolEngine.start(account: carol, bonjour: false, portMapping: false)
 
         // Bob and Carol each open Alice's invite; Alice learns them when they connect.
         let invite = try alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: alicePort, kind: .lan)])
@@ -74,7 +74,8 @@ import Testing
         let queued = try await bobEngine.send("Still on?", toGroup: group.id)
         try await Task.sleep(for: .milliseconds(500))
         let restarted = Engine(store: carolStore)
-        try await restarted.start(account: carol, port: carolPort, bonjour: false, portMapping: false)
+        // Any port: Carol dials her contacts on start, and Bob flushes his outbox to her.
+        try await restarted.start(account: carol, bonjour: false, portMapping: false)
         defer { Task { await restarted.stop() } }
         #expect(try await eventually {
             try await restarted.messages(inGroup: group.id, limit: 10).contains { $0.id == queued.id }

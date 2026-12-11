@@ -43,6 +43,10 @@ public final class PeerListener: @unchecked Sendable {
                 case .ready: once.resume(with: .success(listener.port?.rawValue ?? 0))
                 case .failed(let error): once.resume(with: .failure(ConnectionError.failed("\(error)")))
                 case .cancelled: once.resume(with: .failure(ConnectionError.closed))
+                case .waiting(let error):
+                    // For example the port is still taken: fail now instead of waiting forever.
+                    once.resume(with: .failure(ConnectionError.failed("\(error)")))
+                    listener.cancel()
                 default: break
                 }
             }
