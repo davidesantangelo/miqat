@@ -1,4 +1,4 @@
-# Genera MiQat.xcodeproj con: brew install xcodegen && xcodegen
+# Generate MiQat.xcodeproj with: brew install xcodegen && xcodegen
 name: MiQat
 options:
   bundleIdPrefix: com.miqat
