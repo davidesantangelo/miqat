@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds MiQat from source and opens it. Usage: scripts/run.sh [build|run|test|clean]
+# Builds MiQat from source and opens it. Usage: scripts/run.sh [build|run|test|dmg|clean]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -88,6 +88,67 @@ build() {
     fi
 }
 
+# A disk image to share MiQat with others: a universal Release build next to a link to /Applications.
+# With a "Developer ID Application" certificate the app and the image are signed for distribution, and with
+# MIQAT_NOTARY_PROFILE (made once with `xcrun notarytool store-credentials`) Apple notarizes the image, so it
+# opens on any Mac without warnings. Otherwise the app is signed ad hoc and the recipient must approve it once.
+dmg() {
+    check_xcode
+    generate
+    local identity="${MIQAT_DIST_IDENTITY:-}" team="" args
+    if [[ -z "$identity" ]]; then
+        identity="$(security find-identity -v -p codesigning 2>/dev/null \
+            | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+    fi
+    if [[ -n "$identity" && "$identity" != "-" ]]; then
+        team="$(security find-certificate -c "$identity" -p 2>/dev/null \
+            | openssl x509 -noout -subject 2>/dev/null \
+            | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1)"
+    fi
+    if [[ -n "$team" ]]; then
+        # Notarization requires the hardened runtime and a secure timestamp.
+        args=(CODE_SIGN_IDENTITY="$identity" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$team"
+              PROVISIONING_PROFILE_SPECIFIER= ENABLE_HARDENED_RUNTIME=YES "OTHER_CODE_SIGN_FLAGS=--timestamp")
+        step "Signing for distribution with $identity"
+    else
+        args=("${AD_HOC[@]}")
+        identity=""
+    fi
+
+    step "Building MiQat for release (Apple silicon and Intel)"
+    xcodebuild -project MiQat.xcodeproj -scheme MiQat -configuration Release \
+        -destination 'generic/platform=macOS' -derivedDataPath "$BUILD_DIR" "${args[@]}" -quiet build
+    local app="$BUILD_DIR/Build/Products/Release/MiQat.app"
+    [[ -d "$app" ]] || fail "The build finished but $app is missing."
+    codesign --verify --deep --strict "$app" || fail "The app's signature is not valid."
+
+    local version out stage
+    version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)"
+    out="$BUILD_DIR/MiQat-${version:-1.0}.dmg"
+    stage="$(mktemp -d)"
+    ditto "$app" "$stage/MiQat.app"
+    ln -s /Applications "$stage/Applications"
+    step "Creating $out"
+    rm -f "$out"
+    hdiutil create -quiet -volname "MiQat" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$out"
+    rm -rf "$stage"
+
+    if [[ -n "$identity" ]]; then
+        codesign --force --sign "$identity" --timestamp "$out"
+        if [[ -n "${MIQAT_NOTARY_PROFILE:-}" ]]; then
+            step "Notarizing (this usually takes a few minutes)"
+            xcrun notarytool submit "$out" --keychain-profile "$MIQAT_NOTARY_PROFILE" --wait
+            xcrun stapler staple "$out"
+            step "Notarized $out"
+        else
+            note "Signed but not notarized. Set MIQAT_NOTARY_PROFILE so it opens without warnings on other Macs."
+        fi
+    else
+        note "Signed ad hoc. The first time, the recipient opens MiQat, then clicks Open Anyway in System Settings › Privacy & Security."
+    fi
+    step "Ready to share: $out"
+}
+
 case "${1:-run}" in
     build) build ;;
     run)
@@ -99,6 +160,7 @@ case "${1:-run}" in
         check_xcode
         (cd Packages/MiQatKit && swift test)
         ;;
+    dmg) dmg ;;
     clean) rm -rf "$BUILD_DIR" MiQat.xcodeproj ;;
-    *) fail "Unknown command '$1'. Use: build, run, test or clean." ;;
+    *) fail "Unknown command '$1'. Use: build, run, test, dmg or clean." ;;
 esac

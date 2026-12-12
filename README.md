@@ -20,6 +20,25 @@ The first build downloads GRDB, generates the Xcode project and opens `build/Bui
 
 MiQat keeps your identity in the Keychain. If macOS asks for your login password to let MiQat use it, click **Always Allow**. The build script signs the app with your Apple Development certificate when Xcode has one, so macOS remembers that choice across builds. To get a free certificate, add your Apple ID in **Xcode › Settings › Accounts** and click **Manage Certificates › +**. Without a certificate the app is signed to run locally, and macOS asks once after each build.
 
+## Share it with others
+
+```sh
+make dmg
+```
+
+This builds a universal Release app for Apple silicon and Intel Macs and writes `build/MiQat-1.0.dmg`. Send that file. The recipient opens it and drags MiQat into **Applications**.
+
+Without an Apple Developer Program membership, the app is signed ad hoc and macOS blocks it the first time. The recipient opens MiQat once, then goes to **System Settings › Privacy & Security** and clicks **Open Anyway**. Only one approval is needed.
+
+With a membership, the image opens on any Mac without warnings:
+
+1. In **Xcode › Settings › Accounts › Manage Certificates**, add a **Developer ID Application** certificate. `make dmg` finds and uses it.
+2. Save your notarization credentials once with an [app-specific password](https://support.apple.com/102654):
+   ```sh
+   xcrun notarytool store-credentials miqat --apple-id you@example.com --team-id TEAMID
+   ```
+3. Run `MIQAT_NOTARY_PROFILE=miqat make dmg`. Apple notarizes the image and the ticket is stapled to it.
+
 ## Send your first message
 
 Start with two Macs on the same network, each running MiQat.
@@ -70,6 +89,7 @@ flowchart LR
 | `make` | Generate the Xcode project, build the Debug app and open it. |
 | `make build` | Generate the project and build the app. |
 | `make test` | Run all Swift package tests, including peer-to-peer delivery over loopback. |
+| `make dmg` | Build a universal Release app and package it as a disk image in `build/`. |
 | `make clean` | Remove `build/` and the generated `MiQat.xcodeproj`. |
 
 To work in Xcode, run `xcodegen generate`, open `MiQat.xcodeproj`, select the **MiQat** scheme and choose **Sign to Run Locally** in the target's signing settings. Edit [project.yml](project.yml) for changes that must survive regeneration.
