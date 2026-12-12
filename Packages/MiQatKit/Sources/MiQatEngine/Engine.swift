@@ -454,10 +454,13 @@ public actor Engine {
     }
 
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
+    /// Also while I hold envelopes for this contact as a postino: they are only delivered over a channel.
     private func scheduleRetry(for id: IdentityKey) async {
         let pending = (try? await store.pendingMessages(to: id)) ?? []
         let outbox = (try? await store.outbox(for: id)) ?? []
-        guard !pending.isEmpty || !outbox.isEmpty else { return }
+        let held = actsAsPostino ? ((try? await store.heldRelays(for: id, now: .now)) ?? []) : []
+        let holding = !held.isEmpty
+        guard !pending.isEmpty || !outbox.isEmpty || holding else { return }
         await deposit(pending, outbox, for: id)
         let delay = retryDelay[id] ?? .seconds(1)
         retryDelay[id] = min(delay * 2, Self.maxRetryDelay)

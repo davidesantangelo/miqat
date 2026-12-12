@@ -75,32 +75,55 @@ Not covered yet: the local database relies on your macOS account and FileVault r
 
 You need macOS 15 or later and Xcode 16 or later. To chat, you need two Macs, or a friend with a Mac. Each Mac holds one identity.
 
-### 1. Build the app
+### 1. Install Xcode
+
+MiQat builds with the full Xcode. The Command Line Tools alone are not enough.
+
+1. Install **Xcode** from the [App Store](https://apps.apple.com/app/xcode/id497799835) and open it once, so it finishes setting up.
+2. Make it the active developer folder:
+   ```sh
+   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+   ```
+3. Install [Homebrew](https://brew.sh) if you don't have it. The build script uses it to install [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+### 2. Build and open the app
 
 ```sh
 git clone https://github.com/davidesantangelo/miqat.git
 cd miqat
-brew install xcodegen    # one time
-xcodegen                 # creates MiQat.xcodeproj from project.yml
-open MiQat.xcodeproj
+make
 ```
 
-In Xcode, select the **MiQat** target, open **Signing & Capabilities** and pick your team, or choose **Sign to Run Locally**. Then press **⌘R**.
+`make` checks Xcode, installs XcodeGen if needed, and generates the Xcode project. It then builds MiQat, signed to run on this Mac only, so no Apple developer account is needed, and opens it. The first build takes a few minutes while it downloads dependencies. The app ends up in `build/Build/Products/Debug/MiQat.app`.
 
-### 2. Allow the network
+<details>
+<summary>Prefer working in Xcode?</summary>
+
+```sh
+brew install xcodegen
+xcodegen generate        # creates MiQat.xcodeproj from project.yml
+open -a Xcode MiQat.xcodeproj
+```
+
+In Xcode, select the **MiQat** target and open **Signing & Capabilities**. Pick your team, or choose **Sign to Run Locally**. Then press **⌘R**.
+
+If `open` shows a folder instead of Xcode, Xcode is not installed or not selected: go back to step 1.
+</details>
+
+### 3. Allow the network
 
 On first launch, macOS asks two questions. Answer **Allow** to both:
 
 - **Find devices on your local network?** This lets Bonjour find your contacts on the same Wi-Fi.
 - **Accept incoming network connections?** This lets your contacts reach your Mac.
 
-### 3. Create your identity
+### 4. Create your identity
 
 1. Click **Create a new identity** and choose the name your contacts will see.
 2. MiQat shows your **24-word recovery key**. Write it down or store it in a password manager. Nobody can send it to you again if you lose it.
 3. Type back the three words it asks for, then click **Finish**.
 
-### 4. Add your first contact
+### 5. Add your first contact
 
 1. On the first Mac, click **+ › Invite someone…**. You get a QR code and a link, valid for 7 days.
 2. Send the link to the second Mac, for example by AirDrop, Messages or email.
@@ -109,7 +132,7 @@ On first launch, macOS asks two questions. Answer **Allow** to both:
 
 The second Mac connects, and both of you now appear in each other's **Chats** list. Say hi.
 
-### 5. Try the rest
+### 6. Try the rest
 
 - **Verify the contact.** Click the seal icon in the chat toolbar, compare the safety number with your contact on a call, and mark them as verified.
 - **Rich messages.** Send Markdown, or a code block such as ```` ```swift ````. Right-click a message to reply, react, edit or delete it.
@@ -119,11 +142,12 @@ The second Mac connects, and both of you now appear in each other's **Chats** li
 - **The same identity on another Mac.** On a third Mac, click **I already have a recovery key** and enter your 24 words.
 - **Reachability.** Open **Settings** to see whether contacts can reach your Mac from outside your network. You can also turn on **Hold messages for my contacts** there to become a postino for your friends.
 
-### Run the tests
+### Other commands
 
 ```sh
-cd Packages/MiQatKit
-swift test
+make build    # build without opening
+make test     # run the package tests
+make clean    # remove build/ and the generated project
 ```
 
 ## Project layout
@@ -137,4 +161,5 @@ Packages/MiQatKit/
   MiQatStore            SQLite through GRDB, outbox, full-text search
   MiQatEngine           Delivery, retries, groups, files, multi-Mac sync, postino
 project.yml             XcodeGen project (the .xcodeproj is generated, not committed)
+scripts/run.sh          Build, run, test and clean (used by make and by CI)
 ```

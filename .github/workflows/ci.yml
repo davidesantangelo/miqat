@@ -20,9 +20,5 @@ jobs:
         working-directory: Packages/MiQatKit
         timeout-minutes: 15
         run: swift test
-      - name: Build app
-        run: |
-          brew install xcodegen
-          xcodegen
-          xcodebuild -project MiQat.xcodeproj -scheme MiQat -destination 'platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO build
+      - name: Build app (same script as `make`)
+        run: make build
