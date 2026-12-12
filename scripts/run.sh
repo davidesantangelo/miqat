@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds MiQat from source and opens it. Usage: scripts/run.sh [build|run|test|dmg|clean]
+# Builds MiQat from source and opens it. Usage: scripts/run.sh [build|run|two|test|dmg|clean]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -156,11 +156,19 @@ case "${1:-run}" in
         step "Opening MiQat"
         open "$APP"
         ;;
+    two)
+        # A second, separate MiQat (its own identity, messages and port) next to the usual one,
+        # to try a conversation on a single Mac.
+        build
+        step "Opening MiQat and a second profile, \"${MIQAT_PROFILE:-Second}\""
+        open "$APP"
+        open -n "$APP" --args -profile "${MIQAT_PROFILE:-Second}"
+        ;;
     test)
         check_xcode
         (cd Packages/MiQatKit && swift test)
         ;;
     dmg) dmg ;;
     clean) rm -rf "$BUILD_DIR" MiQat.xcodeproj ;;
-    *) fail "Unknown command '$1'. Use: build, run, test, dmg or clean." ;;
+    *) fail "Unknown command '$1'. Use: build, run, two, test, dmg or clean." ;;
 esac

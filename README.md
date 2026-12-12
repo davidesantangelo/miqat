@@ -20,6 +20,23 @@ The first build downloads GRDB, generates the Xcode project and opens `build/Bui
 
 MiQat keeps your identity in the Keychain. If macOS asks for your login password to let MiQat use it, click **Always Allow**. The build script signs the app with your Apple Development certificate when Xcode has one, so macOS remembers that choice across builds. To get a free certificate, add your Apple ID in **Xcode › Settings › Accounts** and click **Manage Certificates › +**. Without a certificate the app is signed to run locally, and macOS asks once after each build.
 
+## Try it on one Mac
+
+You can chat between two people on the same Mac, each with a separate identity:
+
+```sh
+make two
+```
+
+This opens MiQat twice. The second copy has its own identity, messages, Keychain item and port, and its Dock icon is labeled **Second**.
+
+1. In each window, choose **Create a new identity** and pick a different name, such as Alice and Bob.
+2. In Alice's window, choose **+ › Invite someone…** and click **Copy invite link**.
+3. In Bob's window, choose **+ › Add contact from invite…**, paste the link, click **Continue**, then **Add contact**.
+4. Send a message from either window. The two copies find each other on the local network, as two Macs would.
+
+To use another name for the second copy, run `MIQAT_PROFILE=Bob make two`. Its data stays in place for the next run. Without `make`, start another copy with `open -n build/Build/Products/Debug/MiQat.app --args -profile Bob`.
+
 ## Share it with others
 
 ```sh
@@ -92,6 +109,7 @@ flowchart LR
 | --- | --- |
 | `make` | Generate the Xcode project, build the Debug app and open it. |
 | `make build` | Generate the project and build the app. |
+| `make two` | Build and open the app twice, as two separate people, to try a chat on one Mac. |
 | `make test` | Run all Swift package tests, including peer-to-peer delivery over loopback. |
 | `make dmg` | Build a universal Release app and package it as a disk image in `build/`. |
 | `make clean` | Remove `build/` and the generated `MiQat.xcodeproj`. |
