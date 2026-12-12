@@ -112,8 +112,8 @@ import Testing
         await aliceEngine.stop()
 
         let bobAgain = Engine(store: bobStore)
-        // Any port: Bob dials Paul himself, and reusing a just-closed port can leave the listener waiting.
-        try await bobAgain.start(account: bob, bonjour: false, portMapping: false)
+        // Bob comes back on his usual port, as the app does; Paul, holding an envelope for him, keeps dialing.
+        try await bobAgain.start(account: bob, port: bobPort, bonjour: false, portMapping: false)
         defer { Task { await bobAgain.stop() } }
         await bobAgain.connect(to: paul.identity.publicKey)
         let received = try await eventually {

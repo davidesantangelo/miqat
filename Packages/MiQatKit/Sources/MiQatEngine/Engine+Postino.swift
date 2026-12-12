@@ -109,7 +109,12 @@ extension Engine {
               let data = try? JSONEncoder.wire.encode(envelope) else { return }
         try? await store.holdRelay(data, id: envelope.id, recipient: recipient, expires: envelope.expires)
         try? await channel.send(Self.encode(.ack([op])))
-        if let recipientChannel = channels[recipient] { await deliverHeld(to: recipient, over: recipientChannel) }
+        if let recipientChannel = channels[recipient] {
+            await deliverHeld(to: recipient, over: recipientChannel)
+        } else {
+            // Go and find the recipient rather than wait for it to call: retries back off up to a minute.
+            Task { await self.connect(to: recipient) }
+        }
     }
 
     /// One envelope per frame, removed once the recipient acks it.
