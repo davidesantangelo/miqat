@@ -22,6 +22,9 @@ public struct AccountStore: Sendable {
         static let name = "display-name"
     }
 
+    /// The accounts this store writes, for moving them into a `BundledSecretStore`.
+    public static let secretAccounts = [Key.seed, Key.device, Key.name]
+
     let secrets: SecretStore
 
     public init(secrets: SecretStore) { self.secrets = secrets }
