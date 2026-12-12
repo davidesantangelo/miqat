@@ -6,7 +6,8 @@ struct SettingsView: View {
     @State private var readReceipts = true
     @State private var showKey = false
     @State private var notifications = true
-    @State private var linkPreviews = true
+    @State private var linkPreviews = false
+    @State private var automaticFiles = false
     @State private var postino = false
 
     var body: some View {
@@ -20,6 +21,10 @@ struct SettingsView: View {
             Section("Messages") {
                 Toggle("Show notifications", isOn: $notifications)
                     .onChange(of: notifications) { model.setNotifications(notifications) }
+                Toggle("Download attachments automatically", isOn: $automaticFiles)
+                    .onChange(of: automaticFiles) { model.setDownloadsAutomatically(automaticFiles) }
+                Text("Leave this off to download files only when you click them.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Send link previews", isOn: $linkPreviews)
                     .onChange(of: linkPreviews) { model.setLinkPreviews(linkPreviews) }
                 Text("Your Mac fetches the page title when you send a link, so the people you write to never load it.")
@@ -55,6 +60,7 @@ struct SettingsView: View {
             readReceipts = model.readReceipts
             notifications = model.notificationsOn
             linkPreviews = model.linkPreviews
+            automaticFiles = model.downloadsAutomatically
             postino = model.actsAsPostino
         }
     }

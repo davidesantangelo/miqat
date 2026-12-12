@@ -6,11 +6,17 @@ import UniformTypeIdentifiers
 
 /// An image shown inline, or a file card that opens the file. Incomplete files show progress.
 struct AttachmentView: View {
+    @Environment(AppModel.self) private var model
     let attachment: Attachment
     let url: URL
     let onTint: Bool
 
     private var isImage: Bool { UTType(attachment.type)?.conforms(to: .image) ?? false }
+    private var active: Bool { model.activeDownloads.contains(attachment.id) }
+    private var waiting: Bool { model.waitingDownloads.contains(attachment.id) }
+    private var size: String {
+        ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+    }
 
     var body: some View {
         if attachment.isComplete, isImage, let image = Thumbnails.image(at: url) {
@@ -23,7 +29,11 @@ struct AttachmentView: View {
                 .help(attachment.name)
         } else {
             Button {
-                if attachment.isComplete { NSWorkspace.shared.open(url) }
+                if attachment.isComplete {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    Task { await model.download(attachment) }
+                }
             } label: {
                 HStack(spacing: 10) {
                     Image(nsImage: NSWorkspace.shared.icon(for: UTType(attachment.type) ?? .data))
@@ -32,12 +42,18 @@ struct AttachmentView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(attachment.name).lineLimit(1).truncationMode(.middle)
                         if attachment.isComplete {
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
-                                .font(.caption).opacity(0.7)
-                        } else {
+                            Text(size).font(.caption).opacity(0.7)
+                        } else if onTint {
+                            Text("On the sending Mac · \(size)").font(.caption)
+                        } else if active {
                             ProgressView(value: attachment.progress)
                                 .frame(width: 140)
-                            Text("Waiting for the sender to be online").font(.caption2).opacity(0.7)
+                            Text("Downloading · \(attachment.progress.formatted(.percent)) of \(size)").font(.caption)
+                        } else if waiting {
+                            Text("Waiting for sender · \(size)").font(.caption)
+                        } else {
+                            Label(attachment.received > 0 ? "Resume · \(size)" : "Download · \(size)",
+                                  systemImage: "arrow.down.circle").font(.callout).foregroundStyle(.tint)
                         }
                     }
                 }
@@ -45,6 +61,7 @@ struct AttachmentView: View {
                 .background(onTint ? Color.white.opacity(0.15) : Color.primary.opacity(0.05), in: .rect(cornerRadius: 10))
             }
             .buttonStyle(.plain)
+            .disabled(!attachment.isComplete && (onTint || active || waiting))
             .contextMenu {
                 if attachment.isComplete {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }

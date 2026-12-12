@@ -13,6 +13,7 @@ public enum EngineEvent: Sendable {
     case groupsChanged
     /// A new incoming message, for notifications.
     case messageReceived(Message)
+    case downloadFailed(String)
 }
 
 /// What travels inside a secure channel. Every frame except `ack` carries an id the receiver acks.
@@ -78,10 +79,11 @@ public actor Engine {
     var postini: Set<IdentityKey> = []
     var deposited: Set<UUID> = []
     var depositOps: [UUID: UUID] = [:]
-    var deliveryOps: [UUID: UUID] = [:]
+    var deliveryOps: [IdentityKey: [UUID: UUID]] = [:]
     /// The prekey being made, so that channels opening at once share one new prekey.
     var prekeyTask: Task<SignedPrekey?, Never>?
     var pendingAcks: [IdentityKey: [UUID]] = [:]
+    var ackTimers: [IdentityKey: Task<Void, Never>] = [:]
     private var connecting: Set<IdentityKey> = []
     /// When each live channel was registered, to tell a simultaneous open from a reconnect.
     private var channelSince: [IdentityKey: ContinuousClock.Instant] = [:]
@@ -90,6 +92,7 @@ public actor Engine {
     static let maxHandshakes = 32
     private var nearby: [IdentityKey: NWEndpoint] = [:]
     private var retryDelay: [IdentityKey: Duration] = [:]
+    private var retryTasks: [IdentityKey: Task<Void, Never>] = [:]
     static let maxRetryDelay: Duration = .seconds(60)
     public private(set) var listeningPort: UInt16?
     /// What the home router said about reachability from the internet.
@@ -106,8 +109,10 @@ public actor Engine {
     /// Where attachment files live, one folder per attachment.
     public nonisolated let attachmentsDirectory: URL
     var downloads: [UUID: Download] = [:]
+    var requestedDownloads: [UUID: IdentityKey] = [:]
+    var downloadsAutomatically = false
     /// Whether the sender fetches a preview of the first link in a message.
-    public var sendsLinkPreviews = true
+    public var sendsLinkPreviews = false
 
     public init(store: MessageStore, attachmentsDirectory: URL? = nil) {
         self.store = store
@@ -178,6 +183,15 @@ public actor Engine {
         browser?.cancel()
         for channel in channels.values { channel.close() }
         channels.removeAll()
+        for task in retryTasks.values { task.cancel() }
+        retryTasks.removeAll()
+        retryDelay.removeAll()
+        for timer in ackTimers.values { timer.cancel() }
+        ackTimers.removeAll()
+        pendingAcks.removeAll()
+        downloads.removeAll()
+        requestedDownloads.removeAll()
+        deliveryOps.removeAll()
         // A stopped engine neither dials out nor accepts, even if a retry was already scheduled.
         account = nil
     }
@@ -284,7 +298,7 @@ public actor Engine {
         try await store.save(message)
         emit(.messagesChanged(contact))
         if let channel = channels[contact] {
-            try? await channel.send(Self.encode(.message(WireMessage(message))))
+            try? await channel.sendFrame(.message(WireMessage(message)))
         } else {
             Task { await self.connect(to: contact) }
         }
@@ -337,6 +351,7 @@ public actor Engine {
         message.isUnread = false
         if let attachment = message.attachment {
             downloads[attachment.id] = nil
+            requestedDownloads[attachment.id] = nil
             try? FileManager.default.removeItem(at: folder(for: attachment))
         }
         message.attachment = nil
@@ -371,7 +386,7 @@ public actor Engine {
         let payload = Self.encode(frame)
         try await store.enqueue(OutboxItem(id: id, contact: contact, payload: payload, message: message))
         if let channel = channels[contact] {
-            try? await channel.send(payload)
+            try? await channel.sendFrame(frame, json: payload)
         } else {
             Task { await self.connect(to: contact) }
         }
@@ -388,11 +403,11 @@ public actor Engine {
 
     /// Tries Bonjour first, then the contact's known endpoints, with each of its device keys.
     public func connect(to id: IdentityKey) async {
-        guard let account, channels[id] == nil, !connecting.contains(id),
-              let contact = try? await store.contacts().first(where: { $0.id == id })
-        else { return }
-        connecting.insert(id)
+        // Reserve the dial before the first suspension: a burst of sends shares one connection.
+        guard let account, channels[id] == nil, connecting.insert(id).inserted else { return }
         defer { connecting.remove(id) }
+        guard let contact = try? await store.contacts().first(where: { $0.id == id }),
+              channels[id] == nil, self.account != nil else { return }
 
         var targets: [() -> FramedConnection] = []
         if let endpoint = nearby[id] {
@@ -478,16 +493,21 @@ public actor Engine {
     /// Retries with exponential backoff (1 s up to 60 s) while messages are waiting for this contact.
     /// Also while I hold envelopes for this contact as a postino: they are only delivered over a channel.
     private func scheduleRetry(for id: IdentityKey) async {
+        guard account != nil else { return }
         let pending = (try? await store.pendingMessages(to: id)) ?? []
         let outbox = (try? await store.outbox(for: id)) ?? []
         let held = actsAsPostino ? ((try? await store.heldRelays(for: id, now: .now)) ?? []) : []
         let holding = !held.isEmpty
-        guard !pending.isEmpty || !outbox.isEmpty || holding else { return }
+        guard !pending.isEmpty || !outbox.isEmpty || holding || requestedDownloads.values.contains(id) else { return }
         await deposit(pending, outbox, for: id)
+        // Multiple sends can fail while another retry is asleep or while depositing.
+        guard account != nil, channels[id] == nil, retryTasks[id] == nil else { return }
         let delay = retryDelay[id] ?? .seconds(1)
         retryDelay[id] = min(delay * 2, Self.maxRetryDelay)
-        Task {
+        retryTasks[id] = Task {
             try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            retryTasks[id] = nil
             await self.connect(to: id)
         }
     }
@@ -569,9 +589,11 @@ public actor Engine {
                 return
             }
             old.close()
+            clearTransfers(for: id)
         }
         channels[id] = channel
         channelSince[id] = .now
+        retryTasks.removeValue(forKey: id)?.cancel()
         retryDelay[id] = nil
         emit(.presenceChanged(id, online: true))
         await sendAddress(over: channel)
@@ -608,15 +630,23 @@ public actor Engine {
         channel.close()
         if channels[channel.remoteIdentity] === channel {
             channels[channel.remoteIdentity] = nil
+            clearTransfers(for: channel.remoteIdentity)
             emit(.presenceChanged(channel.remoteIdentity, online: false))
             // Whatever was sent but not acked before the drop goes out again once the contact is back.
             await scheduleRetry(for: channel.remoteIdentity)
         }
     }
 
+    /// Requests belong to the old connection. Partial files and unacknowledged
+    /// envelopes stay on disk and are picked up when the new channel registers.
+    private func clearTransfers(for peer: IdentityKey) {
+        downloads = downloads.filter { $0.value.peer != peer }
+        deliveryOps[peer] = nil
+    }
+
     /// Handles a frame from a live channel, or (with no channel) one opened from a postino envelope.
     func handle(_ data: Data, from contact: IdentityKey, channel: SecureChannel?) async {
-        guard let frame = try? JSONDecoder.wire.decode(WireFrame.self, from: data) else { return }
+        guard let frame = LiveFrame.decode(data, compact: channel?.supportsCompactV1 == true) else { return }
         // Frames opened from an envelope get their acks through the outbox instead of the channel.
         guard channel != nil || frame.canTravelByPostino else { return }
         switch frame {
@@ -649,7 +679,7 @@ public actor Engine {
             try? await store.removeOutbox(ids: mine.map(\.id))
             await markDeliveredIfComplete(groupMessages)
             await relayAcknowledged(Array(acked))
-            await deliveryAcknowledged(Array(acked))
+            await deliveryAcknowledged(Array(acked), by: contact)
             for id in acked {
                 guard var message = try? await store.message(id: id),
                       message.contact == contact, message.direction == .outgoing,
@@ -698,6 +728,7 @@ public actor Engine {
                 message.isUnread = false
                 if let attachment = message.attachment {
                     downloads[attachment.id] = nil
+                    requestedDownloads[attachment.id] = nil
                     try? FileManager.default.removeItem(at: folder(for: attachment))
                 }
                 message.attachment = nil
@@ -719,7 +750,7 @@ public actor Engine {
             await receiveChunk(of: file, offset: offset, data: data, from: contact)
             return
         case .fileUnavailable(let file):
-            if downloads[file]?.peer == contact { downloads[file] = nil }
+            if downloads[file]?.peer == contact { downloadFailed(file) }
             return
         case .prekey(let prekey):
             await receivePrekey(prekey, from: contact)
@@ -766,10 +797,14 @@ public actor Engine {
         guard let channel = channels[contact],
               let pending = try? await store.pendingMessages(to: contact) else { return }
         for message in pending {
-            try? await channel.send(Self.encode(.message(WireMessage(message))))
+            try? await channel.sendFrame(.message(WireMessage(message)))
         }
         for item in (try? await store.outbox(for: contact)) ?? [] {
-            try? await channel.send(item.payload)
+            if channel.supportsCompactV1, let frame = try? JSONDecoder.wire.decode(WireFrame.self, from: item.payload) {
+                try? await channel.sendFrame(frame, json: item.payload)
+            } else {
+                try? await channel.send(item.payload)
+            }
         }
     }
 

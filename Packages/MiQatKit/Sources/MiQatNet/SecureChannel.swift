@@ -16,6 +16,8 @@ struct PeerHello: Codable, Sendable {
     var displayName: String
     /// From the invite I was given; only a Mac that doesn't know me yet looks at it.
     var introduction: Introduction?
+    /// Optional so pre-v1 peers continue using JSON in both directions.
+    var compactV1: Bool?
 }
 
 /// A Noise IK session over a framed TCP connection.
@@ -31,10 +33,12 @@ public actor SecureChannel {
     public nonisolated let remoteIntroduction: Introduction?
     /// Whether this Mac opened the channel.
     public nonisolated let isInitiator: Bool
+    public nonisolated let supportsCompactV1: Bool
 
     private init(connection: FramedConnection, transport: NoiseTransport, hello: PeerHello, deviceKey: Data,
                  isInitiator: Bool) {
         self.isInitiator = isInitiator
+        self.supportsCompactV1 = hello.compactV1 == true
         self.connection = connection
         self.transport = transport
         self.remoteIdentity = IdentityKey(rawValue: hello.identityKey)
@@ -48,7 +52,8 @@ public actor SecureChannel {
             identityKey: account.identity.publicKey.rawValue,
             deviceCertificate: try account.device.certificate(signedBy: account.identity),
             displayName: String(account.displayName.prefix(64)),
-            introduction: introduction
+            introduction: introduction,
+            compactV1: true
         ))
     }
 

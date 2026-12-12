@@ -23,17 +23,36 @@ extension Engine {
     /// Acks travel on the channel when there is one; acks for frames opened from an
     /// envelope wait until the sender and I are connected.
     func acknowledge(_ ids: [UUID], to contact: IdentityKey, over channel: SecureChannel?) async {
-        if let channel {
-            try? await channel.send(Self.encode(.ack(ids)))
-        } else {
+        guard let channel else {
             // Bounded: an ack that doesn't fit is only a resend later, already deduplicated by id.
             pendingAcks[contact, default: []] = Array((pendingAcks[contact, default: []] + ids).suffix(1000))
+            return
+        }
+        guard channel.supportsCompactV1 else {
+            try? await channel.sendFrame(.ack(ids))
+            return
+        }
+        // One timer from the first receipt, never reset by a continuous stream.
+        pendingAcks[contact, default: []].append(contentsOf: ids)
+        if pendingAcks[contact, default: []].count >= Self.maxIDsPerFrame {
+            await flushAcks(to: contact, over: channel)
+        } else if ackTimers[contact] == nil {
+            ackTimers[contact] = Task {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                ackTimers[contact] = nil
+                if let current = channels[contact] { await flushAcks(to: contact, over: current) }
+            }
         }
     }
 
     func flushAcks(to contact: IdentityKey, over channel: SecureChannel) async {
+        ackTimers.removeValue(forKey: contact)?.cancel()
         guard let ids = pendingAcks.removeValue(forKey: contact), !ids.isEmpty else { return }
-        try? await channel.send(Self.encode(.ack(ids)))
+        for start in stride(from: 0, to: ids.count, by: Self.maxIDsPerFrame) {
+            let end = min(start + Self.maxIDsPerFrame, ids.count)
+            try? await channel.sendFrame(.ack(Array(ids[start..<end])))
+        }
     }
 
     // MARK: Sender
@@ -109,10 +128,13 @@ extension Engine {
         guard let contacts = try? await store.contacts(), contacts.contains(where: { $0.id == recipient }),
               let usage = try? await store.relayUsage(), usage + envelope.size <= Self.postinoBudget,
               let data = try? JSONEncoder.wire.encode(envelope) else { return }
-        try? await store.holdRelay(data, id: envelope.id, recipient: recipient, expires: envelope.expires)
-        try? await channel.send(Self.encode(.ack([op])))
+        do {
+            try await store.holdRelay(data, id: envelope.id, recipient: recipient, expires: envelope.expires)
+        } catch { return }
+        try? await channel.sendFrame(.ack([op]))
         if let recipientChannel = channels[recipient] {
-            await deliverHeld(to: recipient, over: recipientChannel)
+            // The backlog was flushed on connect. Forward just this deposit.
+            await deliver(envelope, to: recipient, over: recipientChannel)
         } else {
             // Go and find the recipient rather than wait for it to call: retries back off up to a minute.
             Task { await self.connect(to: recipient) }
@@ -124,14 +146,23 @@ extension Engine {
         guard let held = try? await store.heldRelays(for: recipient, now: .now) else { return }
         for data in held {
             guard let envelope = try? JSONDecoder.wire.decode(SealedEnvelope.self, from: data) else { continue }
-            let op = UUID()
-            deliveryOps[op] = envelope.id
-            try? await channel.send(Self.encode(.relayDelivery(op: op, envelopes: [envelope])))
+            await deliver(envelope, to: recipient, over: channel)
         }
     }
 
-    func deliveryAcknowledged(_ ops: [UUID]) async {
-        let ids = ops.compactMap { deliveryOps.removeValue(forKey: $0) }
+    private func deliver(_ envelope: SealedEnvelope, to recipient: IdentityKey, over channel: SecureChannel) async {
+        guard channels[recipient] === channel, deliveryOps[recipient]?.values.contains(envelope.id) != true else { return }
+        let op = UUID()
+        deliveryOps[recipient, default: [:]][op] = envelope.id
+        do {
+            try await channel.send(Self.encode(.relayDelivery(op: op, envelopes: [envelope])))
+        } catch {
+            deliveryOps[recipient]?[op] = nil
+        }
+    }
+
+    func deliveryAcknowledged(_ ops: [UUID], by recipient: IdentityKey) async {
+        let ids = ops.compactMap { deliveryOps[recipient]?.removeValue(forKey: $0) }
         try? await store.removeRelays(ids: ids)
     }
 
@@ -155,7 +186,7 @@ extension Engine {
             guard let key, let payload = try? envelope.open(with: key, as: me) else { continue }
             await handle(payload, from: sender, channel: nil)
         }
-        try? await channel.send(Self.encode(.ack([op])))
+        try? await channel.sendFrame(.ack([op]))
     }
 
     private func isGroupMate(_ id: IdentityKey) -> Bool {

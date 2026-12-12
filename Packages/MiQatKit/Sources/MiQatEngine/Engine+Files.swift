@@ -53,8 +53,39 @@ extension Engine {
 
     // MARK: Receiving
 
+    public func setDownloadsAutomatically(_ enabled: Bool) {
+        downloadsAutomatically = enabled
+    }
+
+    public var activeDownloads: Set<UUID> { Set(downloads.keys) }
+    public var waitingDownloads: Set<UUID> { Set(requestedDownloads.keys).subtracting(downloads.keys) }
+
+    /// A click authorizes this file for this run, including reconnects, even
+    /// when automatic downloads are disabled. A second click never restarts it.
+    public func requestDownload(_ file: UUID) async throws {
+        guard let message = try await store.message(withAttachment: file),
+              message.direction == .incoming, !message.isDeleted, message.attachment?.isComplete == false,
+              requestedDownloads[file] == nil, downloads[file] == nil else { return }
+        let peer = message.contact
+        requestedDownloads[file] = peer
+        if channels[peer] == nil {
+            Task { await self.connect(to: peer) }
+        } else {
+            await startDownload(of: message, from: peer)
+        }
+    }
+
+    func downloadFailed(_ file: UUID) {
+        requestedDownloads[file] = nil
+        if let download = downloads.removeValue(forKey: file) {
+            sink.yield(.downloadFailed(download.attachment.name))
+        }
+    }
+
     func startDownload(of message: Message, from peer: IdentityKey) async {
-        guard let attachment = message.attachment, !attachment.isComplete,
+        guard message.direction == .incoming, !message.isDeleted,
+              let attachment = message.attachment, !attachment.isComplete,
+              downloadsAutomatically || requestedDownloads[attachment.id] == peer,
               peer != account?.identity.publicKey, downloads[attachment.id] == nil,
               let channel = channels[peer] else { return }
         let partial = partURL(for: attachment)
@@ -75,22 +106,24 @@ extension Engine {
         }
         download.windowEnd = min(attachment.size, download.attachment.received + Self.windowSize)
         downloads[attachment.id] = download
+        sink.yield(.messagesChanged(peer))
         try? await channel.send(Self.encode(.fileRequest(file: attachment.id, offset: download.attachment.received,
                                                          length: download.windowEnd - download.attachment.received)))
     }
 
     /// After a reconnect, picks up every unfinished file this peer can send.
     func resumeDownloads(from peer: IdentityKey) async {
-        guard let pending = try? await store.pendingAttachments() else { return }
+        guard downloadsAutomatically || requestedDownloads.values.contains(peer),
+              let pending = try? await store.pendingAttachments() else { return }
         for message in pending where message.contact == peer {
             await startDownload(of: message, from: peer)
         }
     }
 
     func receiveChunk(of file: UUID, offset: UInt64, data: Data, from peer: IdentityKey) async {
-        guard var download = downloads[file], download.peer == peer,
+        guard var download = downloads[file], download.peer == peer, !data.isEmpty,
               offset == download.attachment.received,
-              offset + UInt64(data.count) <= download.attachment.size else { return }
+              offset + UInt64(data.count) <= download.windowEnd else { return }
         let partial = partURL(for: download.attachment)
         do {
             try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(),
@@ -103,7 +136,7 @@ extension Engine {
             try handle.seek(toOffset: offset)
             try handle.write(contentsOf: data)
         } catch {
-            downloads[file] = nil
+            downloadFailed(file)
             return
         }
         download.attachment.received = offset + UInt64(data.count)
@@ -113,37 +146,48 @@ extension Engine {
             await finish(file)
         } else if download.attachment.received >= download.windowEnd {
             // One database write per window keeps progress across restarts without a write per chunk.
+            guard let channel = channels[peer] else { downloads[file] = nil; return }
             await saveProgress(download)
+            guard channels[peer] === channel, downloads[file] != nil else { return }
             download.windowEnd = min(download.attachment.size, download.attachment.received + Self.windowSize)
             downloads[file] = download
-            guard let channel = channels[peer] else { downloads[file] = nil; return }
             try? await channel.send(Self.encode(.fileRequest(file: file, offset: download.attachment.received,
                                                              length: download.windowEnd - download.attachment.received)))
         }
     }
 
     private func finish(_ file: UUID) async {
-        guard let download = downloads.removeValue(forKey: file) else { return }
+        guard let download = downloads[file] else { return }
         let partial = partURL(for: download.attachment)
         let final = fileURL(for: download.attachment)
         guard let hash = try? Self.sha256(of: partial), hash == download.attachment.sha256 else {
             // Corrupt or forged: start over next time.
             try? FileManager.default.removeItem(at: partial)
+            downloadFailed(file)
             var reset = download
             reset.attachment.received = 0
             await saveProgress(reset)
             return
         }
         try? FileManager.default.removeItem(at: final)
-        try? FileManager.default.moveItem(at: partial, to: final)
+        do {
+            try FileManager.default.moveItem(at: partial, to: final)
+        } catch {
+            downloadFailed(file)
+            return
+        }
+        downloads[file] = nil
+        requestedDownloads[file] = nil
         await saveProgress(download)
     }
 
     private func saveProgress(_ download: Download) async {
-        guard var message = try? await store.message(id: download.messageID), !message.isDeleted else { return }
-        message.attachment = download.attachment
-        try? await store.save(message)
-        if message.group != nil { emit(.groupsChanged) } else { emit(.messagesChanged(message.contact)) }
+        do {
+            try await store.updateProgress(download.attachment, for: download.messageID)
+            sink.yield(.messagesChanged(download.peer))
+        } catch {
+            sink.yield(.downloadFailed(download.attachment.name))
+        }
     }
 
     // MARK: Sending
@@ -151,7 +195,8 @@ extension Engine {
     func serveFile(_ file: UUID, offset: UInt64, length: UInt64, over channel: SecureChannel) async {
         // Only to someone I sent the file to: a contact can't fetch files by guessing or reusing ids.
         guard let message = try? await store.message(withAttachment: file), message.direction == .outgoing,
-              !message.isDeleted, recipients(of: message).contains(channel.remoteIdentity) else {
+              !message.isDeleted, recipients(of: message).contains(channel.remoteIdentity),
+              let size = message.attachment?.size, offset < size, length > 0 else {
             try? await channel.send(Self.encode(.fileUnavailable(file: file)))
             return
         }
@@ -167,13 +212,13 @@ extension Engine {
         }
         defer { try? handle.close() }
         var position = offset
-        let end = offset + min(length, Self.windowSize)
+        let end = offset + min(length, Self.windowSize, size - offset)
         do {
             try handle.seek(toOffset: position)
             while position < end {
                 let count = Int(min(UInt64(Self.chunkSize), end - position))
                 guard let data = try handle.read(upToCount: count), !data.isEmpty else { break }
-                try await channel.send(Self.encode(.fileChunk(file: file, offset: position, data: data)))
+                try await channel.sendFrame(.fileChunk(file: file, offset: position, data: data))
                 position += UInt64(data.count)
             }
         } catch {
