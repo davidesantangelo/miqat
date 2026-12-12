@@ -249,6 +249,14 @@ public actor Engine {
         return contact
     }
 
+    /// Records that I compared this contact's safety number in person or over a call.
+    public func markVerified(_ id: IdentityKey) async throws {
+        guard var contact = try await store.contacts().first(where: { $0.id == id }), !contact.isVerified else { return }
+        contact.isVerified = true
+        try await store.save(contact)
+        emit(.contactsChanged)
+    }
+
     /// Stores the message and sends it now if the contact is connected, otherwise on the next connection.
     @discardableResult
     public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil,

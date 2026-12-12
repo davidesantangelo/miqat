@@ -4,11 +4,12 @@ import MiQatCore
 
 /// SQLite persistence through GRDB, with an FTS5 index for search.
 public final class SQLiteStore: MessageStore, Sendable {
-    private let queue: DatabaseQueue
+    private let queue: any DatabaseWriter
 
-    /// Opens (or creates) the database file at `path`.
+    /// Opens (or creates) the database file at `path`. A pool in WAL mode, so the UI reads
+    /// while the engine writes instead of waiting in line behind it.
     public convenience init(path: String) throws {
-        try self.init(queue: DatabaseQueue(path: path))
+        try self.init(queue: DatabasePool(path: path))
     }
 
     /// A throwaway in-memory database, for tests and previews.
@@ -16,7 +17,7 @@ public final class SQLiteStore: MessageStore, Sendable {
         try SQLiteStore(queue: DatabaseQueue())
     }
 
-    init(queue: DatabaseQueue) throws {
+    init(queue: any DatabaseWriter) throws {
         self.queue = queue
         try Self.migrator.migrate(queue)
     }

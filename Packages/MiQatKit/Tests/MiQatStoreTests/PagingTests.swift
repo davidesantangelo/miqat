@@ -116,4 +116,18 @@ import Testing
         let saveTime = try await clock.measure { try await store.save(old) }
         #expect(saveTime < .milliseconds(20), "status update took \(saveTime)")
     }
+
+    /// The app's database is a WAL pool on disk: it persists across reopenings.
+    @Test func fileDatabaseSurvivesReopening() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("miqat-\(UUID()).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let message = Message(contact: alice, direction: .incoming, text: "kept", lamport: 1, status: .delivered)
+        do {
+            let store = try SQLiteStore(path: path)
+            try await store.save(message)
+        }
+        let reopened = try SQLiteStore(path: path)
+        #expect(try await reopened.message(id: message.id)?.text == "kept")
+        #expect(try await reopened.search("kept").map(\.id) == [message.id])
+    }
 }

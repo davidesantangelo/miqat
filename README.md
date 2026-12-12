@@ -79,6 +79,9 @@ MiQat is meant to stay small and fast: native SwiftUI, CryptoKit and SQLite, and
   - An attachment is served only to the people it was sent to. It is shown only after its SHA-256 matches.
   - Received files carry the macOS quarantine flag, so Gatekeeper checks them before they run.
   - A link in a message stays clickable only if it is a web or mail link whose text doesn't name a different site. Link previews are made by the sender, so receivers never fetch anything.
+- **Groups.** The membership chain is signed and replayed by every member, and its fields are bounded. When two histories fork, length never decides: the admin's change wins, so a removed member can't build a longer branch to get back in.
+- **Verification.** Each chat shows the contact's safety number. Once two people have compared it in person or over a call, they can mark the contact as verified.
+- **Recovery key.** It is hidden from screenshots and screen sharing. When copied, it stays on this Mac (no Universal Clipboard), clipboard managers are told to skip it, and it is cleared after a minute.
 - **Sandbox.** The app runs in the macOS App Sandbox, with network access and user-selected files only.
 
 Not covered yet: the database is protected by the macOS account and FileVault, not by its own encryption. Group messages are protected by the pairwise channels, but there is no group ratchet yet.

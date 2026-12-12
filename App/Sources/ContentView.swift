@@ -125,6 +125,12 @@ struct ContactRow: View {
             }
             Text(contact.displayName)
                 .fontWeight(unread > 0 ? .semibold : .regular)
+            if contact.isVerified {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+                    .help("Verified")
+            }
             Spacer()
             if unread > 0 {
                 Text("\(unread)")
@@ -223,9 +229,14 @@ struct ChatView: View {
             Text(model.fileError ?? "")
         }
         .toolbar {
-            if case .group(let id) = chat {
+            switch chat {
+            case .group(let id):
                 Button("Group info", systemImage: "info.circle") { showingInfo = true }
                     .sheet(isPresented: $showingInfo) { GroupInfoSheet(groupID: id) }
+            case .contact(let id):
+                Button("Verify", systemImage: model.contacts.first { $0.id == id }?.isVerified == true
+                       ? "checkmark.seal.fill" : "checkmark.seal") { showingInfo = true }
+                    .popover(isPresented: $showingInfo) { VerifyContactView(contactID: id) }
             }
         }
         .onChange(of: chat) {
@@ -522,5 +533,39 @@ struct CodeBlockView: View {
         case .number: .purple
         case .type: .teal
         }
+    }
+}
+
+/// The contact's safety number, to compare in person or over a call. Matching numbers mean
+/// nobody swapped the invite on its way; then the contact can be marked as verified.
+struct VerifyContactView: View {
+    @Environment(AppModel.self) private var model
+    let contactID: IdentityKey
+
+    var body: some View {
+        let contact = model.contacts.first { $0.id == contactID }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Safety number").font(.headline)
+            Text("Compare it with the one \(contact?.displayName ?? "they") see under Settings › Fingerprint.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Fingerprint.format(contactID))
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+            if contact?.isVerified == true {
+                Label("Verified", systemImage: "checkmark.seal.fill").foregroundStyle(.tint)
+            } else {
+                Button("They match: mark as verified") {
+                    Task { await model.markVerified(contactID) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
     }
 }
