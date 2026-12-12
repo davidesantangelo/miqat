@@ -121,7 +121,7 @@ On first launch, macOS asks two questions. Answer **Allow** to both:
 
 1. Click **Create a new identity** and choose the name your contacts will see.
 2. MiQat shows your **24-word recovery key**. Write it down or store it in a password manager. Nobody can send it to you again if you lose it.
-3. Type back the three words it asks for, then click **Finish**.
+3. Click **I've saved them**. You can see the words again at any time in **Settings**.
 
 ### 5. Add your first contact
 

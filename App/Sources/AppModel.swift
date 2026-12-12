@@ -165,7 +165,7 @@ final class AppModel {
         return words
     }
 
-    /// Called after the user has confirmed the recovery words.
+    /// Called once the recovery words have been shown.
     func finishOnboarding() {
         phase = .ready
         startEngine()

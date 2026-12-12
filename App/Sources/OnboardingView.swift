@@ -8,7 +8,6 @@ struct OnboardingView: View {
         case welcome
         case name
         case words([String])
-        case confirm([String], indices: [Int])
         case restore
     }
 
@@ -22,11 +21,6 @@ struct OnboardingView: View {
             case .welcome: welcome
             case .name: nameStep
             case .words(let words): wordsStep(words)
-            case .confirm(let words, let indices): ConfirmWordsView(words: words, indices: indices) {
-                model.finishOnboarding()
-            } back: {
-                step = .words(words)
-            }
             case .restore: RestoreView(back: { step = .welcome })
             }
             if let error {
@@ -86,10 +80,7 @@ struct OnboardingView: View {
                     SensitivePasteboard.copy(words.joined(separator: " "))
                 }
                 Spacer()
-                Button("I've saved them") {
-                    let indices = Array((0..<words.count).shuffled().prefix(3)).sorted()
-                    step = .confirm(words, indices: indices)
-                }
+                Button("I've saved them") { model.finishOnboarding() }
                 .buttonStyle(.borderedProminent)
             }
         }
@@ -125,42 +116,6 @@ struct RecoveryWordsGrid: View {
         .textSelection(.enabled)
         // Screenshots, screen recordings and screen sharing show the window without the words.
         .background(HiddenFromCapture())
-    }
-}
-
-struct ConfirmWordsView: View {
-    let words: [String]
-    let indices: [Int]
-    let done: () -> Void
-    let back: () -> Void
-
-    @State private var answers: [String] = ["", "", ""]
-
-    private var allCorrect: Bool {
-        zip(indices, answers).allSatisfy { index, answer in
-            answer.trimmingCharacters(in: .whitespaces).lowercased() == words[index]
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Check your recovery key").font(.title2.bold())
-            Text("Type these words from your copy.").foregroundStyle(.secondary)
-            ForEach(Array(indices.enumerated()), id: \.offset) { slot, index in
-                LabeledContent("Word \(index + 1)") {
-                    TextField("", text: $answers[slot])
-                        .textFieldStyle(.roundedBorder)
-                        .fontDesign(.monospaced)
-                }
-            }
-            HStack {
-                Button("Show the words again", action: back)
-                Spacer()
-                Button("Finish", action: done)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!allCorrect)
-            }
-        }
     }
 }
 
