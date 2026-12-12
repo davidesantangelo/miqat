@@ -86,4 +86,28 @@ import Testing
         try await p.aliceEngine.edit(mine.id, text: "tampered")
         #expect(try await p.aliceEngine.message(id: mine.id)?.text == "original")
     }
+
+    @Test func newMessagesFollowStoredHistoryAfterRestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("miqat.sqlite").path
+        let alice = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Alice").account
+        let bob = IdentityKey(rawValue: Data(repeating: 2, count: 32))
+        let previous = Message(contact: bob, direction: .incoming, text: "before restart", lamport: 90)
+        try await SQLiteStore(path: path).save(previous)
+
+        let first = Engine(store: try SQLiteStore(path: path))
+        try await first.start(account: alice, bonjour: false, portMapping: false)
+        let group = try await first.createGroup(name: "Notes", members: [])
+        let groupMessage = try await first.send("group note", toGroup: group.id)
+        await first.stop()
+        #expect(groupMessage.lamport > previous.lamport)
+
+        let second = Engine(store: try SQLiteStore(path: path))
+        // A direct message can be queued before the listener starts.
+        let direct = try await second.send("back online", to: bob)
+        #expect(direct.lamport > groupMessage.lamport)
+        #expect(try await second.messages(with: bob, limit: 1).first?.id == direct.id)
+    }
 }

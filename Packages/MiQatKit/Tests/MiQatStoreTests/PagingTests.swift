@@ -34,6 +34,34 @@ import Testing
     }
 
     @Test(arguments: try stores())
+    func tiedMessagesRemainReachableAcrossPages(store: any MessageStore) async throws {
+        let group = UUID()
+        let sentAt = Date(timeIntervalSince1970: 100)
+        for chat: UUID? in [nil, group] {
+            let messages = (1...5).map { number in
+                Message(contact: alice, group: chat, direction: .incoming, text: "message \(number)",
+                        sentAt: sentAt, lamport: 42)
+            }
+            for message in messages { try await store.save(message) }
+            let expected = messages.sorted { $0.id.uuidString < $1.id.uuidString }.map(\.id)
+            var ids: [UUID] = []
+            var cursor: Message?
+            for _ in 0..<4 {
+                let page: [Message]
+                if let chat {
+                    page = try await store.messages(inGroup: chat, limit: 2, before: cursor)
+                } else {
+                    page = try await store.messages(with: alice, limit: 2, before: cursor)
+                }
+                guard let oldest = page.first else { break }
+                ids.insert(contentsOf: page.map(\.id), at: 0)
+                cursor = oldest
+            }
+            #expect(ids == expected)
+        }
+    }
+
+    @Test(arguments: try stores())
     func pendingAndUnreadQueries(store: any MessageStore) async throws {
         let pending = Message(contact: alice, direction: .outgoing, text: "waiting", lamport: 1)
         let deletedPending = Message(contact: alice, direction: .outgoing, text: "", lamport: 2, isDeleted: true)

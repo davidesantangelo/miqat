@@ -73,7 +73,8 @@ extension Engine {
         guard state.isMember(me) else { throw GroupError.notAMember }
         let others = state.memberIDs.filter { $0 != me }
         let preview = await linkPreview(for: text)
-        let message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: clock.tick(),
+        let lamport = try await nextLamport()
+        let message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: lamport,
                               status: others.isEmpty ? .delivered : .pending, replyTo: replyTo,
                               attachment: attachment, linkPreview: preview)
         try await store.save(message)

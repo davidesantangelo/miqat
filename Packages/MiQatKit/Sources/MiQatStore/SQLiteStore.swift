@@ -140,6 +140,15 @@ public final class SQLiteStore: MessageStore, Sendable {
                     WHERE attachment IS NOT NULL;
                 """)
         }
+        migrator.registerMigration("v10-message-order") { db in
+            try db.execute(sql: """
+                DROP INDEX message_contact;
+                DROP INDEX message_group;
+                CREATE INDEX message_contact ON message(contact, lamport, sentAt, id) WHERE groupId IS NULL;
+                CREATE INDEX message_group ON message(groupId, lamport, sentAt, id) WHERE groupId IS NOT NULL;
+                CREATE INDEX message_lamport ON message(lamport);
+                """)
+        }
         return migrator
     }
 
@@ -202,10 +211,17 @@ public final class SQLiteStore: MessageStore, Sendable {
 
     // MARK: Messages
 
+    public func maxLamport() async throws -> UInt64 {
+        try await queue.read { db in
+            UInt64(bitPattern: try Int64.fetchOne(db, sql: "SELECT MAX(lamport) FROM message") ?? 0)
+        }
+    }
+
     public func messages(with contact: IdentityKey) async throws -> [Message] {
         try await queue.read { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM message WHERE contact = ? AND groupId IS NULL ORDER BY lamport, sentAt",
-                             arguments: [contact.rawValue]).map(Self.message)
+            try Row.fetchAll(db, sql: """
+                SELECT * FROM message WHERE contact = ? AND groupId IS NULL ORDER BY lamport, sentAt, id
+                """, arguments: [contact.rawValue]).map(Self.message)
         }
     }
 
@@ -220,19 +236,17 @@ public final class SQLiteStore: MessageStore, Sendable {
     private func page(where filter: String, _ key: any DatabaseValueConvertible & Sendable, limit: Int,
                       before: Message?) async throws -> [Message] {
         try await queue.read { db in
-            let rows: [Row]
+            var predicate = filter
+            var arguments: StatementArguments = [key]
             if let before {
-                rows = try Row.fetchAll(db, sql: """
-                    SELECT * FROM message
-                    WHERE \(filter) AND (lamport < ? OR (lamport = ? AND sentAt < ?))
-                    ORDER BY lamport DESC, sentAt DESC LIMIT ?
-                    """, arguments: [key, Int64(bitPattern: before.lamport),
-                                     Int64(bitPattern: before.lamport), before.sentAt.timeIntervalSince1970, limit])
-            } else {
-                rows = try Row.fetchAll(db, sql: """
-                    SELECT * FROM message WHERE \(filter) ORDER BY lamport DESC, sentAt DESC LIMIT ?
-                    """, arguments: [key, limit])
+                predicate += " AND (lamport, sentAt, id) < (?, ?, ?)"
+                arguments += [Int64(bitPattern: before.lamport), before.sentAt.timeIntervalSince1970,
+                              before.id.uuidString]
             }
+            arguments += [limit]
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT * FROM message WHERE \(predicate) ORDER BY lamport DESC, sentAt DESC, id DESC LIMIT ?
+                """, arguments: arguments)
             return try rows.reversed().map(Self.message)
         }
     }
@@ -243,7 +257,7 @@ public final class SQLiteStore: MessageStore, Sendable {
                 SELECT * FROM message
                 WHERE contact = ? AND groupId IS NULL AND direction = 'outgoing'
                     AND status IN ('pending', 'viaRelay') AND isDeleted = 0
-                ORDER BY lamport, sentAt
+                ORDER BY lamport, sentAt, id
                 """, arguments: [contact.rawValue]).map(Self.message)
         }
     }

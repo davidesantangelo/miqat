@@ -66,6 +66,7 @@ struct WireMessage: Codable, Sendable {
 public actor Engine {
     let store: MessageStore
     var clock = LamportClock()
+    private var restoredClock = false
     var account: LocalAccount?
     private var listener: PeerListener?
     private var browser: PeerBrowser?
@@ -226,6 +227,17 @@ public actor Engine {
 
     // MARK: Contacts and messages
 
+    /// Sending can precede start(), so restore the clock on the first send.
+    func nextLamport() async throws -> UInt64 {
+        if !restoredClock {
+            let stored = try await store.maxLamport()
+            // Another send or receive may have advanced the clock during the read.
+            clock = LamportClock(value: max(clock.value, LamportClock.bounded(stored)))
+            restoredClock = true
+        }
+        return clock.tick()
+    }
+
     public func contacts() async throws -> [Contact] { try await store.contacts() }
 
     public func messages(with contact: IdentityKey) async throws -> [Message] {
@@ -262,7 +274,8 @@ public actor Engine {
     public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil,
                      attachment: Attachment? = nil) async throws -> Message {
         let preview = await linkPreview(for: text)
-        let message = Message(contact: contact, direction: .outgoing, text: text, lamport: clock.tick(),
+        let lamport = try await nextLamport()
+        let message = Message(contact: contact, direction: .outgoing, text: text, lamport: lamport,
                               replyTo: replyTo, attachment: attachment, linkPreview: preview)
         try await store.save(message)
         emit(.messagesChanged(contact))

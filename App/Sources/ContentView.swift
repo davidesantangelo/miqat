@@ -428,7 +428,7 @@ struct MessageBubble: View {
         case .pending: "Waiting to be delivered"
         case .delivered: "Delivered"
         case .read: "Read"
-        case .viaRelay: "Delivered through a friend"
+        case .viaRelay: "Held by a mutual contact"
         }
     }
 
