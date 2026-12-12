@@ -16,9 +16,19 @@ public struct GroupMember: Codable, Sendable, Hashable {
         self.endpoints = endpoints
     }
 
+    /// Kept small: the whole chain travels in one 64 KB frame, so each card carries a short
+    /// name and at most two endpoints (address records keep them fresh afterwards).
     public init(_ contact: Contact) {
-        self.init(identityKey: contact.id.rawValue, displayName: contact.displayName,
-                  deviceKeys: contact.deviceKeys, endpoints: contact.endpoints)
+        self.init(identityKey: contact.id.rawValue, displayName: String(contact.displayName.prefix(Self.maxName)),
+                  deviceKeys: Array(contact.deviceKeys.prefix(4)), endpoints: Array(contact.endpoints.prefix(2)))
+    }
+
+    public static let maxName = 64
+
+    /// Within the bounds every member checks, so a member can't bloat the chain for everyone.
+    var isWellFormed: Bool {
+        identityKey.count == 32 && displayName.count <= Self.maxName
+            && deviceKeys.count <= 8 && endpoints.count <= 8
     }
 
     public var id: IdentityKey { IdentityKey(rawValue: identityKey) }
@@ -95,12 +105,13 @@ public struct GroupOperation: Codable, Sendable, Hashable {
 }
 
 public enum GroupError: Error, Equatable {
-    case emptyChain, badSignature, brokenChain, notAMember, notAllowed, tooManyMembers, wrongGroup
+    case emptyChain, badSignature, brokenChain, notAMember, notAllowed, tooManyMembers, wrongGroup, malformed
 }
 
 /// A group as the replay of its operation chain.
 public struct GroupState: Sendable, Hashable, Identifiable {
     public static let maxMembers = 50
+    public static let maxName = 100
 
     public let id: UUID
     public private(set) var name: String
@@ -127,6 +138,7 @@ public struct GroupState: Sendable, Hashable, Identifiable {
         for member in members where !unique.contains(where: { $0.identityKey == member.identityKey }) {
             unique.append(member)
         }
+        guard name.count <= Self.maxName, unique.allSatisfy(\.isWellFormed) else { throw GroupError.malformed }
         guard unique.contains(where: { $0.identityKey == first.author }) else { throw GroupError.notAMember }
         guard unique.count <= Self.maxMembers else { throw GroupError.tooManyMembers }
         self.members = unique
@@ -144,6 +156,7 @@ public struct GroupState: Sendable, Hashable, Identifiable {
         case .create:
             throw GroupError.brokenChain
         case .add(let added):
+            guard added.allSatisfy(\.isWellFormed) else { throw GroupError.malformed }
             for member in added where !members.contains(where: { $0.identityKey == member.identityKey }) {
                 members.append(member)
             }
@@ -154,6 +167,7 @@ public struct GroupState: Sendable, Hashable, Identifiable {
             guard key != admin || operation.author == admin else { throw GroupError.notAllowed }
             members.removeAll { $0.identityKey == key }
         case .rename(let newName):
+            guard newName.count <= Self.maxName else { throw GroupError.malformed }
             name = newName
         case .leave:
             members.removeAll { $0.identityKey == operation.author }
@@ -178,10 +192,18 @@ public struct GroupState: Sendable, Hashable, Identifiable {
         return try GroupState(chain: [operation])
     }
 
-    /// Picks between two valid histories of the same group: the longer one, or on a tie
-    /// the one with the smaller head hash, so every member converges on the same chain.
+    /// Picks between two valid histories of the same group, the same way on every Mac.
+    /// One extending the other wins. When they fork, the branch whose first differing change
+    /// the admin made wins, otherwise the one whose first differing change has the smaller hash.
+    /// Length never decides a fork: a removed member could otherwise build a longer branch
+    /// from before the removal and take their place back.
     public static func preferred(_ a: GroupState, _ b: GroupState) -> GroupState {
-        if a.chain.count != b.chain.count { return a.chain.count > b.chain.count ? a : b }
-        return a.head.lexicographicallyPrecedes(b.head) ? a : b
+        let common = zip(a.chain, b.chain).prefix { $0 == $1 }.count
+        if common == b.chain.count { return a }
+        if common == a.chain.count { return b }
+        let x = a.chain[common], y = b.chain[common]
+        let xAdmin = x.author == a.admin, yAdmin = y.author == b.admin
+        if xAdmin != yAdmin { return xAdmin ? a : b }
+        return x.hash.lexicographicallyPrecedes(y.hash) ? a : b
     }
 }

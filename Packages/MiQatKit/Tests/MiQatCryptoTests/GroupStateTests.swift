@@ -84,7 +84,32 @@ import Testing
         _ = try a.perform(.rename("A"), by: alice)
         _ = try b.perform(.rename("B"), by: bob)
         #expect(GroupState.preferred(a, b) == GroupState.preferred(b, a))
-        _ = try a.perform(.rename("A2"), by: alice)
-        #expect(GroupState.preferred(a, b) == a)
+        // A branch that only extends the other always wins.
+        var c = a
+        _ = try c.perform(.rename("A2"), by: alice)
+        #expect(GroupState.preferred(a, c) == c)
+        #expect(GroupState.preferred(c, a) == c)
+    }
+
+    @Test func aRemovedMemberCannotOutgrowTheRemoval() throws {
+        let base = try makeGroup()
+        var honest = base, fork = base
+        _ = try honest.perform(.remove(bob.publicKey.rawValue), by: alice)
+        // Bob forks from before his removal and makes his branch much longer.
+        for n in 0..<5 { _ = try fork.perform(.rename("Bob's \(n)"), by: bob) }
+        #expect(GroupState.preferred(honest, fork) == honest)
+        #expect(GroupState.preferred(fork, honest) == honest)
+        #expect(!honest.isMember(bob.publicKey))
+    }
+
+    @Test func oversizedChangesAreRejected() throws {
+        var group = try makeGroup()
+        #expect(throws: GroupError.malformed) {
+            try group.perform(.rename(String(repeating: "x", count: 101)), by: bob)
+        }
+        let bloated = GroupMember(identityKey: carol.publicKey.rawValue, displayName: "Carol",
+                                  deviceKeys: [Data([1])],
+                                  endpoints: Array(repeating: Endpoint(host: "10.0.0.1", port: 1, kind: .lan), count: 9))
+        #expect(throws: GroupError.malformed) { try group.perform(.add([bloated]), by: bob) }
     }
 }

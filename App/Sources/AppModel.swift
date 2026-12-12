@@ -68,8 +68,21 @@ final class AppModel {
 
     init(secrets: SecretStore = KeychainSecretStore(service: "com.miqat.MiQat")) {
         accounts = AccountStore(secrets: secrets)
-        engine = Engine(store: Self.makeStore(), attachmentsDirectory: Self.supportFolder?
+        let store: MessageStore
+        var storeError: Error?
+        do {
+            store = try Self.makeStore()
+        } catch {
+            // Never carry on with an empty in-memory store: messages would seem lost and new ones would be.
+            store = InMemoryStore()
+            storeError = error
+        }
+        engine = Engine(store: store, attachmentsDirectory: Self.supportFolder?
             .appendingPathComponent("Attachments", isDirectory: true))
+        if let storeError {
+            phase = .failed("The message database could not be opened (\(storeError.localizedDescription)).")
+            return
+        }
         do {
             account = try accounts.load()
             phase = account == nil ? .onboarding : .ready
@@ -86,16 +99,12 @@ final class AppModel {
             .appendingPathComponent("MiQat", isDirectory: true)
     }
 
-    private static func makeStore() -> MessageStore {
-        do {
-            let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                     appropriateFor: nil, create: true)
-                .appendingPathComponent("MiQat", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            return try SQLiteStore(path: folder.appendingPathComponent("miqat.sqlite").path)
-        } catch {
-            return InMemoryStore()
-        }
+    private static func makeStore() throws -> MessageStore {
+        let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true)
+            .appendingPathComponent("MiQat", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try SQLiteStore(path: folder.appendingPathComponent("miqat.sqlite").path)
     }
 
     // MARK: Engine
@@ -141,7 +150,7 @@ final class AppModel {
                     notify(message)
                     continue
                 default:
-                    await reload()
+                    scheduleReload()
                 }
             }
         }
@@ -208,6 +217,18 @@ final class AppModel {
     }
 
     // MARK: Chat
+
+    private var reloadTask: Task<Void, Never>?
+
+    /// Bursts of engine events (a sync batch, a file arriving) become one reload, not one each.
+    private func scheduleReload() {
+        guard reloadTask == nil else { return }
+        reloadTask = Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            reloadTask = nil
+            await reload()
+        }
+    }
 
     func reload() async {
         contacts = (try? await engine.contacts()) ?? []
@@ -417,6 +438,10 @@ final class AppModel {
         let query = searchText
         let results = (try? await engine.search(query)) ?? []
         if query == searchText { searchResults = results }
+    }
+
+    func markVerified(_ id: IdentityKey) async {
+        try? await engine.markVerified(id)
     }
 
     func contactName(_ id: IdentityKey) -> String {

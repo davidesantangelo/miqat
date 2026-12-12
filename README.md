@@ -1,84 +1,140 @@
+<div align="center">
+
 # MiQat
 
-A macOS app for end-to-end encrypted, peer-to-peer messaging with no servers in the middle.
-Every Mac is both client and server; the first contact is made by exchanging an invite code.
+**Private messaging between Macs. No servers, no accounts, no middlemen.**
+
+[![CI](https://github.com/davidesantangelo/miqat/actions/workflows/ci.yml/badge.svg)](https://github.com/davidesantangelo/miqat/actions/workflows/ci.yml)
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple)
+![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
+![End-to-end encrypted](https://img.shields.io/badge/end--to--end-encrypted-2ea44f)
+
+</div>
+
+MiQat is a native macOS messenger where every Mac is both client and server. Messages go straight from one Mac to another, encrypted end to end, on the same Wi-Fi or across the internet. There is no company server to trust, breach or shut down.
+
+You are your key. Create an identity, write down 24 words, and share an invite link or QR code. That's the whole sign-up.
+
+## Features
+
+| | |
+| --- | --- |
+| 💬 **Chats and groups** | One-to-one chats and groups of up to 50 people, with mentions. |
+| ✍️ **Rich messages** | Markdown, syntax-highlighted code blocks, replies, reactions, edits and deletes. |
+| 📎 **Files** | Up to 100 MB, sent in resumable chunks and checked against a SHA-256 hash. Link previews come from the sender. |
+| 📴 **Offline delivery** | Messages wait in a persistent outbox until the contact is back. A trusted friend can hold sealed copies in the meantime. |
+| 💻 **Several Macs** | Restore your 24 words on another Mac. Chats, contacts and groups stay in sync. |
+| 🔎 **Search** | Full-text search over every chat, on your Mac only. |
+| 🔔 **Notifications** | Native notifications with quick reply, plus read receipts that you can turn off. |
+| 🪶 **Lightweight** | SwiftUI, CryptoKit and SQLite. No web views, no JavaScript, no polling when idle. |
 
 ## How it works
 
-- **Pure peer-to-peer.** No relay, signaling, STUN or directory server. Each Mac listens on a port and connects directly to its contacts.
-- **Works over the internet.** The port is opened on the home router with PCP, NAT-PMP or UPnP; IPv6 is used directly where available. Bonjour finds contacts on the same local network.
-- **End-to-end encrypted.** Live connections use the Noise protocol (`Noise_IK_25519_ChaChaPoly_SHA256`) built on CryptoKit. Messages left with a friend for an offline contact are sealed with HPKE to the recipient's device and signed by the sender.
-- **Offline delivery.** Messages to an offline contact wait in a persistent outbox and go out when either side reconnects. Optionally, a mutual friend (the *postino*) holds sealed copies, so a message can arrive even if the sender is offline by then.
-- **No accounts.** A user is their public key. At sign-up the app shows a 24-word recovery key; the same words restore the same identity on another Mac.
-- **Honest limits.** If both peers are behind carrier-grade NAT with no IPv6 and no mutual contact, a direct connection is not possible, and the app says so.
-
-## Project layout
-
-| Path | Contents |
-| --- | --- |
-| `App/` | SwiftUI app (two-column window, settings, menu bar extra, notifications) |
-| `Packages/MiQatKit/` | Swift package with all the logic |
-| `MiQatCore` | Models: contacts, messages, attachments, link previews, Lamport clock, Markdown and code highlighting |
-| `MiQatCrypto` | Recovery key and identity, device keys, invites, Noise IK, signed address records, group chains, sealed envelopes |
-| `MiQatNet` | Listener, Bonjour, PCP/NAT-PMP/UPnP port mapping |
-| `MiQatStore` | SQLite persistence through GRDB, outbox, FTS5 search |
-| `MiQatEngine` | Delivery, retries, groups, file transfer, multi-device sync, postino, address gossip |
-
-## Development
-
-Requirements: macOS 15+, Xcode 16+, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
-
-```sh
-brew install xcodegen
-xcodegen            # generates MiQat.xcodeproj from project.yml
-open MiQat.xcodeproj
-
-cd Packages/MiQatKit && swift test
+```mermaid
+flowchart LR
+    A["Alice's Mac"] -- "Noise IK, end-to-end encrypted" --> B["Bob's Mac"]
+    A -. "sealed envelope" .-> P["Paul's Mac (postino)"]
+    P -. "delivered when Bob is back" .-> B
 ```
 
-The Xcode project is not checked in; regenerate it from `project.yml`.
+1. **Find each other.**
+   - On the same network, Bonjour finds contacts automatically.
+   - Across the internet, MiQat asks the home router to open its port, using PCP, NAT-PMP or UPnP, and uses IPv6 directly where available.
+   - Each Mac tells its contacts where it can be reached with a signed address record.
+2. **Connect.** Every connection is a Noise IK session (`Noise_IK_25519_ChaChaPoly_SHA256`). Both sides prove who they are, and each session gets fresh keys.
+3. **Deliver.** Messages are acknowledged end to end. Anything unacknowledged stays in the outbox and is retried with backoff.
+4. **When someone is away.** If you both have a mutual friend who opted in as a *postino*, your Mac leaves a sealed copy with them. The postino can't read or change it, and passes it on when your contact reconnects.
 
-## Roadmap
-
-| Milestone | Goal |
-| --- | --- |
-| M0 ✅ | Foundations: package, app skeleton, CI |
-| M1 ✅ | Identity and invites: 24-word recovery key, Keychain, signed invite link and QR, onboarding |
-| M2 ✅ | Encrypted LAN chat: TCP listener, Bonjour, Noise IK; Markdown and syntax-highlighted code blocks |
-| M3 ✅ | Persistence and offline: GRDB, outbox, retries, acks and sync; replies, reactions, edits, read receipts, full-text search |
-| M4 ✅ | Internet (MVP): PCP, NAT-PMP, UPnP, IPv6, signed address gossip |
-| M5 ✅ | Group chats (signed membership chain, fan-out delivery, mentions, up to 50 members) and multi-device sync |
-| M6 ✅ | Attachments (chunked, resumable, up to 100 MB), sender-generated link previews, notifications with quick reply |
-| M7 | Store-and-forward through friends ✅, forward secrecy for sealed envelopes with weekly signed prekeys ✅; still open: NAT hole punching, groups larger than 50 |
-
-## Status
-
-Everything up to M6 works, plus the postino from M7:
-
-- Messages left with a friend are sealed to a signed prekey that each Mac rotates every week and deletes after three weeks, so a stolen Mac can't open older envelopes.
-
-- One-to-one and group chats, on the same network or across the internet.
-- Offline delivery, and the same account on several Macs kept in sync.
-- Replies, reactions, edits, deletes, read receipts and search.
-- Files up to 100 MB, link previews and notifications.
-
-On launch, MiQat asks the router to open its port with PCP, NAT-PMP or UPnP and renews the mapping every 30 minutes. Settings shows whether the Mac is reachable and warns about carrier-grade NAT. Each Mac tells its contacts where it can be reached with a signed address record, so a contact whose address changes stays reachable.
-
-## Performance
-
-MiQat is meant to stay small and fast: native SwiftUI, CryptoKit and SQLite, and no web views or embedded JavaScript. A chat loads its newest 60 messages and older pages only as you scroll up. Parsed Markdown and highlighted code are cached in an `NSCache` that the system can empty under memory pressure. Search uses an FTS5 index that shares each message's rowid, so status, read and reaction updates never rewrite the index. With nothing to send, the app does no polling. CI fails if a page of a 5,000-message chat takes more than 50 ms, or a search more than 100 ms.
+If both Macs are behind carrier-grade NAT, with no IPv6 and no mutual friend online, they can't connect directly. MiQat tells you so instead of pretending otherwise.
 
 ## Security
 
-- **Identity.** An Ed25519 key derived from the 24 recovery words. Each Mac has its own X25519 device key, certified by the identity. Keys stay in the Keychain and are never synced to iCloud.
-- **Live channels.** Noise IK (X25519, ChaCha20-Poly1305, SHA-256). Both sides prove their identity, every session has fresh keys, and a handshake that stalls is closed after 10 seconds.
-- **Who can reach you.** Your device key is visible on the local network, so knowing it is not enough. A Mac that isn't already a contact must also present an introduction from one of your invites: a MAC over the invite's nonce and expiry, keyed from your identity. It stops working when the invite expires. Strangers are turned away before your Mac says anything about you.
-- **Messages left with a friend.** These are HPKE envelopes signed by the sender and sealed to a weekly prekey that is deleted after three weeks. The friend can't read or alter them, and a later theft of the recipient's Mac can't open old ones.
-- **Untrusted input.** Every value received from the network is bounded: text size, attachment size and hash, Lamport times, reactions, devices and endpoints. Edits replayed from old envelopes never undo newer ones, and acks only clear the sender's own queue.
-- **Files and links.**
-  - An attachment is served only to the people it was sent to. It is shown only after its SHA-256 matches.
-  - Received files carry the macOS quarantine flag, so Gatekeeper checks them before they run.
-  - A link in a message stays clickable only if it is a web or mail link whose text doesn't name a different site. Link previews are made by the sender, so receivers never fetch anything.
-- **Sandbox.** The app runs in the macOS App Sandbox, with network access and user-selected files only.
+| Layer | What protects it |
+| --- | --- |
+| **Identity** | An Ed25519 key derived from your 24 recovery words. Each Mac adds its own X25519 device key, certified by your identity. Keys live in the Keychain and never sync to iCloud. |
+| **Live messages** | Noise IK with X25519, ChaCha20-Poly1305 and SHA-256. A stalled handshake is dropped after 10 seconds. |
+| **Who can reach you** | Strangers need an introduction from one of your invites: a MAC bound to the invite's nonce and expiry. Without one, your Mac answers nothing, not even your name. |
+| **Messages held by a friend** | HPKE envelopes signed by the sender and sealed to a prekey that rotates weekly and is deleted after three weeks. Old envelopes stay closed even if a Mac is later stolen. |
+| **Groups** | A signed, hash-chained membership history that every member replays. A removed member can't fork their way back in. |
+| **Verification** | Every chat shows a safety number. Compare it in person or on a call, then mark the contact as verified. |
+| **Files and links** | Files are served only to their recipients and quarantined for Gatekeeper. Links are clickable only if they go where their text says. |
+| **Recovery key** | Hidden from screenshots and screen sharing. A copy stays on this Mac, is skipped by clipboard managers and is cleared after a minute. |
+| **Untrusted input** | Every field that arrives from the network is bounded and validated. The app runs in the macOS App Sandbox. |
 
-Not covered yet: the database is protected by the macOS account and FileVault, not by its own encryption. Group messages are protected by the pairwise channels, but there is no group ratchet yet.
+Not covered yet: the local database relies on your macOS account and FileVault rather than its own encryption, and groups have no group ratchet.
+
+## Performance
+
+- Chats load 60 messages at a time; older pages load only as you scroll up.
+- Parsed Markdown and highlighted code live in an `NSCache` that macOS can empty under memory pressure.
+- SQLite runs in WAL mode, so the interface never waits behind a write.
+- Search uses FTS5. Status, read and reaction changes never rewrite the search index.
+- CI fails if a page of a 5,000-message chat takes more than 50 ms, or a search more than 100 ms.
+
+## Getting started
+
+You need macOS 15 or later and Xcode 16 or later. To chat, you need two Macs, or a friend with a Mac. Each Mac holds one identity.
+
+### 1. Build the app
+
+```sh
+git clone https://github.com/davidesantangelo/miqat.git
+cd miqat
+brew install xcodegen    # one time
+xcodegen                 # creates MiQat.xcodeproj from project.yml
+open MiQat.xcodeproj
+```
+
+In Xcode, select the **MiQat** target, open **Signing & Capabilities** and pick your team, or choose **Sign to Run Locally**. Then press **⌘R**.
+
+### 2. Allow the network
+
+On first launch, macOS asks two questions. Answer **Allow** to both:
+
+- **Find devices on your local network?** This lets Bonjour find your contacts on the same Wi-Fi.
+- **Accept incoming network connections?** This lets your contacts reach your Mac.
+
+### 3. Create your identity
+
+1. Click **Create a new identity** and choose the name your contacts will see.
+2. MiQat shows your **24-word recovery key**. Write it down or store it in a password manager. Nobody can send it to you again if you lose it.
+3. Type back the three words it asks for, then click **Finish**.
+
+### 4. Add your first contact
+
+1. On the first Mac, click **+ › Invite someone…**. You get a QR code and a link, valid for 7 days.
+2. Send the link to the second Mac, for example by AirDrop, Messages or email.
+3. On the second Mac, click **+ › Add contact from invite…**, paste the link and click **Continue**. Opening the `miqat://` link directly also works.
+4. Compare the fingerprint shown with the one on the first Mac, then click **Add contact**.
+
+The second Mac connects, and both of you now appear in each other's **Chats** list. Say hi.
+
+### 5. Try the rest
+
+- **Verify the contact.** Click the seal icon in the chat toolbar, compare the safety number with your contact on a call, and mark them as verified.
+- **Rich messages.** Send Markdown, or a code block such as ```` ```swift ````. Right-click a message to reply, react, edit or delete it.
+- **Files.** Drop a file into a chat, or use the attach button.
+- **Offline delivery.** Quit MiQat on one Mac and send it a message. The message is delivered when the app comes back.
+- **A group.** With at least two contacts, use **+ › New group…**.
+- **The same identity on another Mac.** On a third Mac, click **I already have a recovery key** and enter your 24 words.
+- **Reachability.** Open **Settings** to see whether contacts can reach your Mac from outside your network. You can also turn on **Hold messages for my contacts** there to become a postino for your friends.
+
+### Run the tests
+
+```sh
+cd Packages/MiQatKit
+swift test
+```
+
+## Project layout
+
+```
+App/                    SwiftUI app: chats, settings, menu bar extra, notifications
+Packages/MiQatKit/
+  MiQatCore             Models, Lamport clock, Markdown and code highlighting
+  MiQatCrypto           Recovery key, identity, invites, Noise IK, groups, sealed envelopes, prekeys
+  MiQatNet              TCP listener, Bonjour, PCP / NAT-PMP / UPnP port mapping
+  MiQatStore            SQLite through GRDB, outbox, full-text search
+  MiQatEngine           Delivery, retries, groups, files, multi-Mac sync, postino
+project.yml             XcodeGen project (the .xcodeproj is generated, not committed)
+```

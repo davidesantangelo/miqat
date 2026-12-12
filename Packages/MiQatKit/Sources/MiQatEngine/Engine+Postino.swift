@@ -26,7 +26,8 @@ extension Engine {
         if let channel {
             try? await channel.send(Self.encode(.ack(ids)))
         } else {
-            pendingAcks[contact, default: []] += ids
+            // Bounded: an ack that doesn't fit is only a resend later, already deduplicated by id.
+            pendingAcks[contact, default: []] = Array((pendingAcks[contact, default: []] + ids).suffix(1000))
         }
     }
 

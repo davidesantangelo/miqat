@@ -83,8 +83,7 @@ struct OnboardingView: View {
             RecoveryWordsGrid(words: words)
             HStack {
                 Button("Copy", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(words.joined(separator: " "), forType: .string)
+                    SensitivePasteboard.copy(words.joined(separator: " "))
                 }
                 Spacer()
                 Button("I've saved them") {
@@ -124,6 +123,8 @@ struct RecoveryWordsGrid: View {
         .padding(16)
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
         .textSelection(.enabled)
+        // Screenshots, screen recordings and screen sharing show the window without the words.
+        .background(HiddenFromCapture())
     }
 }
 

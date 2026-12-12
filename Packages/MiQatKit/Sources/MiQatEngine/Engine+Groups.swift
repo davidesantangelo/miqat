@@ -158,9 +158,10 @@ extension Engine {
     }
 
     private func me(_ account: LocalAccount) -> GroupMember {
-        GroupMember(identityKey: account.identity.publicKey.rawValue, displayName: account.displayName,
+        GroupMember(identityKey: account.identity.publicKey.rawValue,
+                    displayName: String(account.displayName.prefix(GroupMember.maxName)),
                     deviceKeys: [account.device.agreementKey.publicKey.rawRepresentation],
-                    endpoints: localEndpoints())
+                    endpoints: Array(localEndpoints().prefix(2)))
     }
 
     private func commit(_ change: GroupOperation.Change, in group: UUID) async throws {
