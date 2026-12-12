@@ -31,7 +31,7 @@ make two
 This opens MiQat twice. The second copy has its own identity, messages, Keychain item and port, and its Dock icon is labeled **Second**.
 
 1. In each window, choose **Create a new identity** and pick a different name, such as Alice and Bob.
-2. In Alice's window, click her name in the toolbar, choose **New chat › Invite someone…** and click **Copy invite link**.
+2. In Alice's window, click **+** in the top right and choose **Copy invite link**.
 3. In Bob's window, choose **New chat › Add contact from invite…**, paste the link, click **Continue**, then **Add contact**.
 4. Send a message from either window. The two copies find each other on the local network, as two Macs would.
 
@@ -61,7 +61,7 @@ With a membership, the image opens on any Mac without warnings:
 Start with two Macs on the same network, each running MiQat.
 
 1. On each Mac, choose **Create a new identity** and enter a display name. MiQat shows your recovery key, a single 64-character string. Click **Copy** or **Save to File…** to keep it, then **Continue**. To see the key again, click your name in the toolbar and choose **My identity › Show recovery key**.
-2. On the first Mac, choose **New chat › Invite someone…** and share the link with your contact. It contains connection details and expires after seven days.
+2. On the first Mac, click **+** in the top right and share the link with your contact. It contains connection details and expires after seven days.
 3. On the second Mac, open the link or paste it into **New chat › Add contact from invite…**. Compare the displayed fingerprint with the one on the first Mac through a channel you trust, then click **Add contact**.
 4. Click your name in the toolbar, select the conversation and send a message. A clock beside it means delivery is pending. A checkmark means the recipient's Mac acknowledged it.
 
@@ -69,7 +69,7 @@ To add a second Mac of your **own**, choose **I already have a recovery key** an
 
 ## Messaging
 
-Click your name in the top right to switch chats, invite someone or open network diagnostics. Longer lists of conversations appear under **Chats**.
+Click a contact’s initials in the toolbar to switch chats. Hover over the initials to see the full name. Click **…** for more chats or **+** to invite someone. Your name opens the menu for conversations, identity and network diagnostics. In narrow windows, the profile icon replaces your name.
 
 | Feature | How to use it |
 | --- | --- |

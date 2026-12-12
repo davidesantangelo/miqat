@@ -21,12 +21,89 @@ enum ChatSheet: Hashable, Identifiable {
     }
 }
 
-/// The only menu in the conversation window. The name on the button is always the local account.
-struct ChatMenu: View {
+struct ChatToolbar: ToolbarContent {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var sheet: ChatSheet?
+    let compact: Bool
+
+    var body: some ToolbarContent {
+        if #available(macOS 26, *) {
+            items.sharedBackgroundVisibility(.hidden)
+        } else {
+            items
+        }
+    }
+
+    @ToolbarContentBuilder private var items: some ToolbarContent {
+        let others = model.visibleContacts.filter { model.selection != .contact($0.id) }
+        let limit = compact ? 2 : 5
+        ToolbarItem(placement: .primaryAction) {
+            ChatMenu(sheet: $sheet, compact: compact)
+        }
+        ForEach(others.prefix(limit)) { contact in
+            ToolbarItem(placement: .primaryAction) {
+                shortcut(for: contact).buttonStyle(.plain)
+            }
+        }
+        if others.count > limit {
+            ToolbarItem(placement: .primaryAction) {
+                action("Show all chats", icon: "ellipsis", sheet: .search).buttonStyle(.plain)
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            action("Invite someone", icon: "plus", sheet: .invite).buttonStyle(.plain)
+        }
+    }
+
+    private func shortcut(for contact: Contact) -> some View {
+        let words = contact.displayName.split(whereSeparator: \.isWhitespace)
+        let initials = [words.first?.first, words.count > 1 ? words.last?.first : nil].compactMap { $0 }
+        let hue = Double(contact.id.rawValue.first ?? 0) / 256
+        let dark = colorScheme == .dark
+        let unread = model.unread[contact.id] ?? 0
+        let label = unread > 0 ? "\(contact.displayName) (\(unread) unread)" : contact.displayName
+        return Button {
+            model.selection = .contact(contact.id)
+        } label: {
+            Text(initials.isEmpty ? "?" : String(initials).uppercased())
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(Color(hue: hue, saturation: dark ? 0.28 : 0.66, brightness: dark ? 1 : 0.38))
+                .frame(width: 28, height: 28)
+                .background(Color(hue: hue, saturation: 0.56, brightness: 0.85).opacity(dark ? 0.28 : 0.18), in: .circle)
+                .overlay(alignment: .topTrailing) {
+                    if unread > 0 {
+                        Circle().fill(.tint).frame(width: 7, height: 7)
+                    }
+                }
+                .contentShape(.circle)
+        }
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
+    private func action(_ title: String, icon: String, sheet target: ChatSheet) -> some View {
+        Button { sheet = target } label: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 28, height: 28)
+                .background(.primary.opacity(0.09), in: .circle)
+                .contentShape(.circle)
+        }
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}
+
+private struct ChatMenu: View {
     @Environment(AppModel.self) private var model
     @Binding var sheet: ChatSheet?
+    let compact: Bool
 
     var body: some View {
+        let name = model.account?.displayName ?? "MiQat"
         let unread = model.unread.values.reduce(0, +) + model.groupUnread.values.reduce(0, +)
         Menu {
             Button("Find a chat or message…", systemImage: "magnifyingglass") { sheet = .search }
@@ -57,11 +134,17 @@ struct ChatMenu: View {
             SettingsLink { Label("Network diagnostics…", systemImage: "network") }
         } label: {
             HStack(spacing: 6) {
-                Text(model.account?.displayName ?? "MiQat")
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: 140)
-                    .fixedSize(horizontal: true, vertical: false)
+                if compact {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 18))
+                        .accessibilityLabel(name)
+                } else {
+                    Text(name)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: 120)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 if unread > 0 {
                     Text(unread > 99 ? "99+" : "\(unread)")
                         .font(.caption2.bold().monospacedDigit())
@@ -73,12 +156,13 @@ struct ChatMenu: View {
                 }
                 Image(systemName: "chevron.down").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
             }
+            .padding(.horizontal, compact ? 2 : 6)
             .contentShape(.rect)
         }
         .menuStyle(.button)
         .menuOrder(.fixed)
         .menuIndicator(.hidden)
-        .help("Chats and account")
+        .help("Chats and account · \(name)")
     }
 
     @ViewBuilder private var conversations: some View {

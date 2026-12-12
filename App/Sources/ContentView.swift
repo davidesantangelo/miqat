@@ -5,6 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var sheet: ChatSheet?
+    @State private var compactToolbar = false
 
     var body: some View {
         Group {
@@ -29,9 +30,13 @@ struct ContentView: View {
             }
         }
         .id(model.selection)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 720 } action: { compactToolbar = $0 }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                ChatMenu(sheet: $sheet)
+            // Recreate the items at the breakpoint so macOS recalculates toolbar overflow.
+            if compactToolbar {
+                ChatToolbar(sheet: $sheet, compact: true)
+            } else {
+                ChatToolbar(sheet: $sheet, compact: false)
             }
         }
         .sheet(item: $sheet) { $0.content }
