@@ -86,3 +86,36 @@ enum RecoveryKeyFile {
         return RecoveryKey.string(for: try RecoveryKey.parse(text))
     }
 }
+
+struct IdentitySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var showKey = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let account = model.account {
+                Text(account.displayName).font(.title2.weight(.semibold)).lineLimit(2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("My fingerprint").font(.callout).foregroundStyle(.secondary)
+                    Text(account.identity.fingerprint).font(.body.monospaced()).textSelection(.enabled)
+                }
+                Divider()
+                if showKey {
+                    let key = model.recoveryKey()
+                    Text("Keep this key private. Anyone with it can read and send messages as you.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    RecoveryKeyBox(key: key)
+                    RecoveryKeyActions(key: key)
+                }
+            }
+            HStack {
+                Button(showKey ? "Hide recovery key" : "Show recovery key") { showKey.toggle() }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 500)
+    }
+}

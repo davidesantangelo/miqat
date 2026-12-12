@@ -32,14 +32,22 @@ final class AppModel {
     var visibleContacts: [Contact] { contacts.filter { !$0.isGroupOnly && $0.id != myID } }
     var groups: [GroupState] = []
     var groupUnread: [UUID: Int] = [:]
-    var selection: ChatID?
+    var selection: ChatID? {
+        didSet {
+            guard selection != oldValue else { return }
+            // Clear the previous conversation before the next page arrives.
+            messages = []
+            hasOlderMessages = false
+            replyingTo = nil
+            editing = nil
+        }
+    }
     /// The loaded part of the open chat, oldest first: the newest page, plus older pages as the user scrolls up.
     var messages: [Message] = [] {
         didSet { messageIndex = Dictionary(messages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 }) }
     }
     private var messageIndex: [UUID: Int] = [:]
     private(set) var hasOlderMessages = false
-    private var loadedChat: ChatID?
     private var loadingOlder = false
     static let pageSize = 60
     var online: Set<IdentityKey> = []
@@ -49,7 +57,11 @@ final class AppModel {
     /// My message being edited in the composer.
     var editing: Message?
     var searchText = "" {
-        didSet { Task { await runSearch() } }
+        didSet {
+            guard oldValue != searchText else { return }
+            searchResults = []
+            if !searchText.isEmpty { Task { await runSearch() } }
+        }
     }
     var searchResults: [Message] = []
     /// True while the chat window is key, so incoming messages in the open chat count as read.
@@ -145,13 +157,11 @@ final class AppModel {
         }
         let chosenPort = port
         let receipts = readReceipts
-        let previews = linkPreviews
         let automaticFiles = downloadsAutomatically
         let postino = actsAsPostino
         Notifier.shared.setUp(model: self)
         Task {
             await engine.setSendsReadReceipts(receipts)
-            await engine.setSendsLinkPreviews(previews)
             await engine.setDownloadsAutomatically(automaticFiles)
             await engine.setActsAsPostino(postino)
             do {
@@ -269,15 +279,11 @@ final class AppModel {
                 }
             }
             // Keep as many messages as are already on screen, so new events don't drop scrolled-back pages.
-            let limit = loadedChat == selection ? max(Self.pageSize, messages.count) : Self.pageSize
+            let limit = max(Self.pageSize, messages.count)
             let page = await self.page(of: selection, limit: limit, before: nil)
-            loadedChat = selection
+            guard self.selection == selection else { return }
             messages = page
             hasOlderMessages = page.count == limit
-        } else {
-            loadedChat = nil
-            messages = []
-            hasOlderMessages = false
         }
         unread = (try? await engine.unreadCounts()) ?? [:]
         groupUnread = (try? await engine.groupUnreadCounts()) ?? [:]
@@ -337,19 +343,20 @@ final class AppModel {
     /// Sends the composer text: a new message, a reply, or an edit of my message.
     /// Returns false if it couldn't be sent, so the composer keeps the text.
     @discardableResult
-    func submit(_ text: String) async -> Bool {
+    func submit(_ text: String, to chat: ChatID) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let selection, !trimmed.isEmpty else { return true }
+        guard selection == chat, !trimmed.isEmpty else { return true }
         do {
             if let editing {
                 try await engine.edit(editing.id, text: trimmed)
-                self.editing = nil
+                if self.editing?.id == editing.id { self.editing = nil }
             } else {
-                switch selection {
-                case .contact(let id): _ = try await engine.send(trimmed, to: id, replyTo: replyingTo?.id)
-                case .group(let id): _ = try await engine.send(trimmed, toGroup: id, replyTo: replyingTo?.id)
+                let reply = replyingTo?.id
+                switch chat {
+                case .contact(let id): _ = try await engine.send(trimmed, to: id, replyTo: reply)
+                case .group(let id): _ = try await engine.send(trimmed, toGroup: id, replyTo: reply)
                 }
-                replyingTo = nil
+                if replyingTo?.id == reply { replyingTo = nil }
             }
         } catch EngineError.messageTooLong {
             sendError = "This message is too long. Send long text or code as a file instead."
@@ -360,11 +367,6 @@ final class AppModel {
         }
         await reload()
         return true
-    }
-
-    func toggleReaction(_ emoji: String, on message: Message) async {
-        try? await engine.toggleReaction(emoji, on: message.id)
-        await reload()
     }
 
     func delete(_ message: Message) async {
@@ -387,41 +389,11 @@ final class AppModel {
         hasOlderMessages = page.count == Self.pageSize
     }
 
-    func setReadReceipts(_ on: Bool) {
-        Profile.defaults.set(!on, forKey: "readReceiptsOff")
-        let engine = self.engine
-        Task { await engine.setSendsReadReceipts(on) }
-    }
-
-    var readReceipts: Bool { !Profile.defaults.bool(forKey: "readReceiptsOff") }
-
-    /// Keep explicit choices made in older versions. Unset means no web request.
-    var linkPreviews: Bool { Profile.defaults.object(forKey: "linkPreviewsOff") as? Bool == false }
-
-    var downloadsAutomatically: Bool { Profile.defaults.bool(forKey: "downloadsAutomatically") }
-
-    func setDownloadsAutomatically(_ on: Bool) {
-        Profile.defaults.set(on, forKey: "downloadsAutomatically")
-        Task { await engine.setDownloadsAutomatically(on) }
-    }
-
-    func setLinkPreviews(_ on: Bool) {
-        Profile.defaults.set(!on, forKey: "linkPreviewsOff")
-        let engine = self.engine
-        Task { await engine.setSendsLinkPreviews(on) }
-    }
-
-    var actsAsPostino: Bool { Profile.defaults.bool(forKey: "actsAsPostino") }
-
-    func setActsAsPostino(_ on: Bool) {
-        Profile.defaults.set(on, forKey: "actsAsPostino")
-        let engine = self.engine
-        Task { await engine.setActsAsPostino(on) }
-    }
-
-    var notificationsOn: Bool { !Profile.defaults.bool(forKey: "notificationsOff") }
-
-    func setNotifications(_ on: Bool) { Profile.defaults.set(!on, forKey: "notificationsOff") }
+    // Retain profile choices from earlier releases. Web previews stay off.
+    private var readReceipts: Bool { !Profile.defaults.bool(forKey: "readReceiptsOff") }
+    private var downloadsAutomatically: Bool { Profile.defaults.bool(forKey: "downloadsAutomatically") }
+    private var actsAsPostino: Bool { Profile.defaults.bool(forKey: "actsAsPostino") }
+    private var notificationsOn: Bool { !Profile.defaults.bool(forKey: "notificationsOff") }
 
     // MARK: Attachments
 
@@ -437,16 +409,16 @@ final class AppModel {
         }
     }
 
-    /// Sends files to the open chat, one message each, with the composer text on the first.
-    func send(files: [URL], text: String = "") async {
-        guard let selection else { return }
+    /// Keep the original destination even if the user switches chats during the import.
+    func send(files: [URL], to chat: ChatID, text: String = "") async {
+        guard selection == chat else { return }
         var caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
         for url in files {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let attachment = try await engine.importFile(at: url)
-                switch selection {
+                switch chat {
                 case .contact(let id): _ = try await engine.send(caption, to: id, attachment: attachment)
                 case .group(let id): _ = try await engine.send(caption, toGroup: id, attachment: attachment)
                 }
@@ -470,7 +442,7 @@ final class AppModel {
         let sender = contactName(message.contact)
         let title = message.group.flatMap { id in groups.first { $0.id == id }?.name }.map { "\(sender) in \($0)" }
             ?? sender
-        let body = message.text.isEmpty ? (message.attachment.map { "📎 \($0.name)" } ?? "") : message.text
+        let body = message.text.isEmpty ? (message.attachment?.name ?? "") : message.text
         Notifier.shared.post(title: title, body: body, chat: chat, mentionsMe: mentionsMe(message))
     }
 

@@ -9,7 +9,7 @@ struct AttachmentView: View {
     @Environment(AppModel.self) private var model
     let attachment: Attachment
     let url: URL
-    let onTint: Bool
+    let outgoing: Bool
 
     private var isImage: Bool { UTType(attachment.type)?.conforms(to: .image) ?? false }
     private var active: Bool { model.activeDownloads.contains(attachment.id) }
@@ -43,7 +43,7 @@ struct AttachmentView: View {
                         Text(attachment.name).lineLimit(1).truncationMode(.middle)
                         if attachment.isComplete {
                             Text(size).font(.caption).opacity(0.7)
-                        } else if onTint {
+                        } else if outgoing {
                             Text("On the sending Mac · \(size)").font(.caption)
                         } else if active {
                             ProgressView(value: attachment.progress)
@@ -58,10 +58,10 @@ struct AttachmentView: View {
                     }
                 }
                 .padding(8)
-                .background(onTint ? Color.white.opacity(0.15) : Color.primary.opacity(0.05), in: .rect(cornerRadius: 10))
+                .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 10))
             }
             .buttonStyle(.plain)
-            .disabled(!attachment.isComplete && (onTint || active || waiting))
+            .disabled(!attachment.isComplete && (outgoing || active || waiting))
             .contextMenu {
                 if attachment.isComplete {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -92,29 +92,5 @@ enum Thumbnails {
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width / 2, height: cgImage.height / 2))
         cache.setObject(image, forKey: url as NSURL)
         return image
-    }
-}
-
-struct LinkPreviewCard: View {
-    let preview: LinkPreview
-    let onTint: Bool
-
-    var body: some View {
-        Link(destination: preview.url) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(preview.title).font(.callout.bold()).lineLimit(2)
-                if let summary = preview.summary {
-                    Text(summary).font(.caption).lineLimit(3).opacity(0.8)
-                }
-                Text(preview.url.host() ?? preview.url.absoluteString).font(.caption2).opacity(0.6)
-            }
-            .frame(maxWidth: 300, alignment: .leading)
-            .padding(8)
-            .overlay(alignment: .leading) {
-                Rectangle().fill(onTint ? Color.white.opacity(0.6) : Color.accentColor).frame(width: 3)
-            }
-            .background(onTint ? Color.white.opacity(0.12) : Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
     }
 }

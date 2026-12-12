@@ -31,7 +31,7 @@ make two
 This opens MiQat twice. The second copy has its own identity, messages, Keychain item and port, and its Dock icon is labeled **Second**.
 
 1. In each window, choose **Create a new identity** and pick a different name, such as Alice and Bob.
-2. In Alice's window, click **New chat** (the pencil next to **Chats**), choose **Invite someone…** and click **Copy invite link**.
+2. In Alice's window, click her name in the toolbar, choose **New chat › Invite someone…** and click **Copy invite link**.
 3. In Bob's window, choose **New chat › Add contact from invite…**, paste the link, click **Continue**, then **Add contact**.
 4. Send a message from either window. The two copies find each other on the local network, as two Macs would.
 
@@ -60,22 +60,25 @@ With a membership, the image opens on any Mac without warnings:
 
 Start with two Macs on the same network, each running MiQat.
 
-1. On each Mac, choose **Create a new identity** and enter a display name. MiQat shows your recovery key, a single 64-character string. Click **Copy** or **Save to File…** to keep it, then **Continue**. You can see the key again in **Settings › Identity › Show recovery key**.
+1. On each Mac, choose **Create a new identity** and enter a display name. MiQat shows your recovery key, a single 64-character string. Click **Copy** or **Save to File…** to keep it, then **Continue**. To see the key again, click your name in the toolbar and choose **My identity › Show recovery key**.
 2. On the first Mac, choose **New chat › Invite someone…** and share the link with your contact. It contains connection details and expires after seven days.
 3. On the second Mac, open the link or paste it into **New chat › Add contact from invite…**. Compare the displayed fingerprint with the one on the first Mac through a channel you trust, then click **Add contact**.
-4. Open the conversation in **Chats** and send a message. A clock beside it means delivery is pending. A checkmark means the recipient's Mac acknowledged it.
+4. Click your name in the toolbar, select the conversation and send a message. A clock beside it means delivery is pending. A checkmark means the recipient's Mac acknowledged it.
 
 To add a second Mac of your **own**, choose **I already have a recovery key** and paste the key or click **Open File…** to load the file you saved. The 24 words from earlier versions still work. This restores your identity and creates a device key for that Mac. Contacts, messages and group membership sync when your Macs connect. Recovering chat history requires a Mac that still holds a copy.
 
 ## Messaging
 
+Click your name in the top right to switch chats, invite someone or open network diagnostics. Longer lists of conversations appear under **Chats**.
+
 | Feature | How to use it |
 | --- | --- |
 | Direct and group chats | Choose **New chat › New group…** to start a group of up to 50 people. Mention a member with `@name`. |
-| Rich text | Write Markdown or fenced code blocks. Right-click a message to reply, react, edit your own text or delete it. |
+| Messages | Press Return to send or Option-Return for a new line. Right-click to copy, reply, edit or delete. |
+| Code | Put three backticks and a language name above your code and three backticks below it. Use the copy button to copy just the code. |
 | Files | Drop a file into the chat or click **+** inside the message box. Click **Download** on a received file to fetch it. Files up to 100 MiB transfer in resumable chunks and are checked against a SHA-256 digest. |
-| Search | Press ⌘F to search your local chat history for words or word prefixes. Press Esc to clear the search. |
-| Privacy settings | Click your name at the bottom of the sidebar and choose **Settings › Messages** to manage read receipts, notifications and link previews. Notifications support quick replies. |
+| Search | Press ⌘F to find a contact, group or message. Press Return to open the first match or Esc to dismiss. |
+| Diagnostics | Choose **Network diagnostics** or press ⌘, to see the listening port, router mapping and IPv6 availability. |
 
 ## How delivery works
 
@@ -86,20 +89,20 @@ flowchart LR
     P -. "Forward when Bob connects" .-> B
 ```
 
-**Data usage.** By default, MiQat receives only a file’s details until you click **Download**. A requested transfer resumes when the sender reconnects. After restarting MiQat, click the file again to continue from the partial copy. **Settings › Messages** lets you enable automatic downloads and sender-fetched web previews. Both start off unless you previously saved a preference.
+**Data usage.** By default, MiQat receives only a file’s details until you click **Download**. A requested transfer resumes when the sender reconnects. After restarting MiQat, click the file again to continue from the partial copy. MiQat keeps previous choices for automatic downloads, notifications and read receipts. The app displays links as plain text and does not fetch web previews.
 
-**Direct delivery.** Bonjour discovers nearby peers. Across networks, MiQat advertises IPv6 addresses and asks the router for an IPv4 port mapping using PCP, NAT-PMP or UPnP. Contacts exchange signed address records when they connect. Open **Settings › Connectivity** to see the listening port and what the router reported.
+**Direct delivery.** Bonjour discovers nearby peers. Across networks, MiQat advertises IPv6 addresses and asks the router for an IPv4 port mapping using PCP, NAT-PMP or UPnP. Contacts exchange signed address records when they connect. Open **Network diagnostics** to see what the router reported.
 
 **Wire format.** Updated Macs advertise compact frames inside the Noise handshake. They exchange plain messages, file chunks and receipts in binary, group acknowledgements in short batches, and compress eligible large frames independently when that saves bytes. Older Macs still receive JSON. Stored outbox entries and sealed envelopes use the original format.
 
 **Offline delivery.** Your Mac retains pending messages locally and retries with backoff. If neither Mac can accept a connection, for example when both are behind carrier-grade NAT without reachable IPv6, direct delivery waits until connectivity changes.
 
-**Delivery through a friend.** A mutual contact can enable **Settings › Connectivity › Hold messages for my contacts** to act as a *postino*. Their Mac can hold a signed, sealed envelope for up to seven days and forward it when the recipient connects. The branch icon means a postino has acknowledged holding a copy. Attachment bytes transfer separately from the sender.
+**Delivery through a friend.** A mutual contact who previously enabled offline forwarding can still act as a *postino*. Their Mac can hold a signed, sealed envelope for up to seven days and forward it when the recipient connects. The branch icon means a postino has acknowledged holding a copy. Attachment bytes transfer separately from the sender.
 
 ## Identity and local storage
 
 - The recovery key encodes a 256-bit seed and a 64-bit checksum in Crockford Base32, so a mistyped character is caught. The seed derives the Ed25519 identity that signs each Mac's X25519 device key. A saved key file is readable only by your user account. The recovery seed and this Mac's device key are stored in the local Keychain.
-- Direct sessions use `Noise_IK_25519_ChaChaPoly_SHA256`. In a chat, use **Verify** to compare the contact's safety number with the fingerprint in their Settings.
+- Direct sessions use `Noise_IK_25519_ChaChaPoly_SHA256`. In a chat, choose **Verify contact** and compare the safety number with the fingerprint your contact sees under **My identity**.
 - A postino envelope is sealed with HPKE to a signed device prekey when one is available, with the recipient's device key as a fallback. Groups keep a signed membership history and deliver messages to members over individual channels.
 - The app stores `miqat.sqlite` and the `Attachments/` directory under `Application Support/MiQat` in its sandbox container. SQLite holds message text and the full-text search index. At-rest protection relies on macOS account permissions and disk encryption.
 
