@@ -16,7 +16,9 @@ cd miqat
 make
 ```
 
-The first build downloads GRDB, generates the Xcode project and opens `build/Build/Products/Debug/MiQat.app`. The app is signed to run locally without an Apple developer account. Allow local network access and incoming connections if macOS prompts you.
+The first build downloads GRDB, generates the Xcode project and opens `build/Build/Products/Debug/MiQat.app`. Allow local network access and incoming connections if macOS prompts you.
+
+MiQat keeps your identity in the Keychain. If macOS asks for your login password to let MiQat use it, click **Always Allow**. The build script signs the app with your Apple Development certificate when Xcode has one, so macOS remembers that choice across builds. To get a free certificate, add your Apple ID in **Xcode › Settings › Accounts** and click **Manage Certificates › +**. Without a certificate the app is signed to run locally, and macOS asks once after each build.
 
 ## Send your first message
 

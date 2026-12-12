@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import Foundation
 import MiQatCore
 import MiQatCrypto
@@ -66,7 +67,13 @@ final class AppModel {
     private let accounts: AccountStore
     private let engine: Engine
 
-    init(secrets: SecretStore = KeychainSecretStore(service: "com.miqat.MiQat")) {
+    /// The Keychain is read once, into memory: at most one macOS permission prompt per launch.
+    nonisolated static func keychain() -> SecretStore {
+        BundledSecretStore(items: KeychainSecretStore(service: "com.miqat.MiQat"),
+                           legacyAccounts: AccountStore.secretAccounts)
+    }
+
+    init(secrets: SecretStore = AppModel.keychain()) {
         accounts = AccountStore(secrets: secrets)
         let store: MessageStore
         var storeError: Error?
@@ -83,13 +90,23 @@ final class AppModel {
             phase = .failed("The message database could not be opened (\(storeError.localizedDescription)).")
             return
         }
-        do {
-            account = try accounts.load()
-            phase = account == nil ? .onboarding : .ready
-        } catch {
-            phase = .failed("The Keychain could not be read (\(error)).")
+        // Off the main thread: macOS may ask for permission first, and the window must stay responsive meanwhile.
+        let accounts = self.accounts
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) { Result { try accounts.load() } }.value
+            switch loaded {
+            case .success(let account):
+                self.account = account
+                phase = account == nil ? .onboarding : .ready
+                if account != nil { startEngine() }
+            case .failure(let error as KeychainError)
+                where error.status == errSecUserCanceled || error.status == errSecAuthFailed:
+                phase = .failed("MiQat needs its Keychain item to load your identity. "
+                    + "Quit MiQat, open it again and click Always Allow.")
+            case .failure(let error):
+                phase = .failed("The Keychain could not be read (\(error)).")
+            }
         }
-        if account != nil { startEngine() }
     }
 
     /// The SQLite database in Application Support (inside the app's sandbox container).
