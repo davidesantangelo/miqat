@@ -37,6 +37,12 @@ import Testing
         #expect(attachment.isComplete)
         let sent = try await bobEngine.send("Here is the report", to: alice.identity.publicKey, attachment: attachment)
 
+        #expect(try await eventually { try await bobEngine.message(id: sent.id)?.status == .delivered })
+        #expect(try await aliceEngine.message(id: sent.id)?.attachment?.received == 0)
+        #expect(await aliceEngine.activeDownloads.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: aliceEngine.fileURL(for: attachment).path))
+        try await aliceEngine.requestDownload(attachment.id)
+        try await aliceEngine.requestDownload(attachment.id)
         let complete = try await eventually {
             let message = try await aliceEngine.message(id: sent.id)
             return message?.attachment?.isComplete == true
@@ -44,6 +50,14 @@ import Testing
         #expect(complete)
         let received = try Data(contentsOf: aliceEngine.fileURL(for: attachment))
         #expect(received == original)
+        #expect(await aliceEngine.waitingDownloads.isEmpty)
+
+        await aliceEngine.setDownloadsAutomatically(true)
+        let another = try await bobEngine.importFile(at: source)
+        let automatic = try await bobEngine.send("", to: alice.identity.publicKey, attachment: another)
+        #expect(try await eventually {
+            try await aliceEngine.message(id: automatic.id)?.attachment?.isComplete == true
+        })
     }
 
     @Test func oversizedFilesAreRefused() async throws {
@@ -55,5 +69,34 @@ import Testing
         try handle.close()
         defer { try? FileManager.default.removeItem(at: source) }
         await #expect(throws: FileError.tooLarge) { _ = try await engine.importFile(at: source) }
+    }
+
+    @Test func reconnectOnlyFetchesTheRequestedFile() async throws {
+        let alice = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Alice").account
+        let bob = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Bob").account
+        let sender = Engine(store: try SQLiteStore.inMemory())
+        let receiver = Engine(store: try SQLiteStore.inMemory())
+        defer { Task { await sender.stop(); await receiver.stop() } }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID()).txt")
+        try Data("small file".utf8).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let first = try await sender.importFile(at: source)
+        let second = try await sender.importFile(at: source)
+        let port = try await sender.start(account: alice, bonjour: false, portMapping: false)
+        try await receiver.start(account: bob, bonjour: false, portMapping: false)
+        let invite = try alice.invite(endpoints: [Endpoint(host: "127.0.0.1", port: port, kind: .lan)])
+        try await receiver.addContact(from: invite)
+        #expect(try await eventually { await sender.onlineContacts.contains(bob.identity.publicKey) })
+        let a = try await sender.send("", to: bob.identity.publicKey, attachment: first)
+        let b = try await sender.send("", to: bob.identity.publicKey, attachment: second)
+        #expect(try await eventually { try await receiver.message(id: b.id) != nil })
+        await sender.stop()
+        #expect(try await eventually { await !receiver.onlineContacts.contains(alice.identity.publicKey) })
+        try await receiver.requestDownload(first.id)
+        #expect(await receiver.waitingDownloads == [first.id])
+        try await sender.start(account: alice, port: port, bonjour: false, portMapping: false)
+        #expect(try await eventually { try await receiver.message(id: a.id)?.attachment?.isComplete == true })
+        #expect(try await receiver.message(id: b.id)?.attachment?.received == 0)
+        #expect(!FileManager.default.fileExists(atPath: receiver.fileURL(for: second).path))
     }
 }

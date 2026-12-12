@@ -56,7 +56,7 @@ To add a second Mac of your **own**, choose **I already have a recovery key** an
 | --- | --- |
 | Direct and group chats | Choose **+ › New group…** to start a group of up to 50 people. Mention a member with `@name`. |
 | Rich text | Write Markdown or fenced code blocks. Right-click a message to reply, react, edit your own text or delete it. |
-| Files | Drop a file into the chat or use the paperclip. Files up to 100 MiB transfer in resumable chunks and are checked against a SHA-256 digest. |
+| Files | Drop a file into the chat or use the paperclip. Click **Download** on a received file to fetch it. Files up to 100 MiB transfer in resumable chunks and are checked against a SHA-256 digest. |
 | Search | Search the sidebar for words or word prefixes across your local chat history. |
 | Privacy settings | In **Settings**, toggle read receipts for direct chats, notifications and sender-fetched link previews. Notifications support quick replies. |
 
@@ -69,7 +69,11 @@ flowchart LR
     P -. "Forward when Bob connects" .-> B
 ```
 
+**Data usage.** By default, MiQat receives only a file’s details until you click **Download**. A requested transfer resumes when the sender reconnects. After restarting MiQat, click the file again to continue from the partial copy. **Settings › Messages** lets you enable automatic downloads and sender-fetched web previews. Both start off unless you previously saved a preference.
+
 **Direct delivery.** Bonjour discovers nearby peers. Across networks, MiQat advertises IPv6 addresses and asks the router for an IPv4 port mapping using PCP, NAT-PMP or UPnP. Contacts exchange signed address records when they connect. Open **Settings › Connectivity** to see the listening port and what the router reported.
+
+**Wire format.** Updated Macs advertise compact frames inside the Noise handshake. They exchange plain messages, file chunks and receipts in binary, group acknowledgements in short batches, and compress eligible large frames independently when that saves bytes. Older Macs still receive JSON. Stored outbox entries and sealed envelopes use the original format.
 
 **Offline delivery.** Your Mac retains pending messages locally and retries with backoff. If neither Mac can accept a connection, for example when both are behind carrier-grade NAT without reachable IPv6, direct delivery waits until connectivity changes.
 

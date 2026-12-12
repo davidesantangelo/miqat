@@ -149,12 +149,17 @@ public final class SQLiteStore: MessageStore, Sendable {
                 CREATE INDEX message_lamport ON message(lamport);
                 """)
         }
+        migrator.registerMigration("v11-sync-source") { db in
+            try db.execute(sql: "ALTER TABLE changeLog ADD COLUMN sourceDevice BLOB")
+        }
         return migrator
     }
 
-    private static func log(_ kind: StoreChange.Kind, _ key: String, in db: Database) throws {
+    private static func log(_ kind: StoreChange.Kind, _ key: String, in db: Database,
+                            sourceDevice: Data? = nil) throws {
         try db.execute(sql: "DELETE FROM changeLog WHERE kind = ? AND key = ?", arguments: [kind.rawValue, key])
-        try db.execute(sql: "INSERT INTO changeLog (kind, key) VALUES (?, ?)", arguments: [kind.rawValue, key])
+        try db.execute(sql: "INSERT INTO changeLog (kind, key, sourceDevice) VALUES (?, ?, ?)",
+                       arguments: [kind.rawValue, key, sourceDevice])
     }
 
     // MARK: JSON columns
@@ -296,6 +301,26 @@ public final class SQLiteStore: MessageStore, Sendable {
     }
 
     public func save(_ message: Message) async throws {
+        try await save(message, sourceDevice: nil)
+    }
+
+    public func save(_ message: Message, syncedFrom device: Data) async throws {
+        try await save(message, sourceDevice: device)
+    }
+
+    /// A download belongs to this Mac. Don't move the message in the change log
+    /// or overwrite an edit that arrived while writing a chunk.
+    public func updateProgress(_ attachment: Attachment, for messageID: UUID) async throws {
+        try await queue.write { db in
+            try db.execute(sql: """
+                UPDATE message SET attachment = ?, attachmentPending = ?
+                WHERE id = ? AND isDeleted = 0 AND json_extract(attachment, '$.id') = ?
+                """, arguments: [try Self.json(attachment), !attachment.isComplete,
+                                 messageID.uuidString, attachment.id.uuidString])
+        }
+    }
+
+    private func save(_ message: Message, sourceDevice: Data?) async throws {
         try await queue.write { db in
             let previous = try Row.fetchOne(db, sql: "SELECT text, isDeleted FROM message WHERE id = ?",
                                             arguments: [message.id.uuidString])
@@ -320,7 +345,7 @@ public final class SQLiteStore: MessageStore, Sendable {
                     try message.attachment.map { try Self.json($0) }, try message.linkPreview.map { try Self.json($0) },
                     message.attachment.map { !$0.isComplete } ?? false,
                 ])
-            try Self.log(.message, message.id.uuidString, in: db)
+            try Self.log(.message, message.id.uuidString, in: db, sourceDevice: sourceDevice)
             // Status, read and reaction changes leave the text alone: skip the index.
             if let previous {
                 let oldText: String = previous["text"]
@@ -528,7 +553,8 @@ public final class SQLiteStore: MessageStore, Sendable {
                 let seq: Int64 = row["seq"]
                 let kind: String = row["kind"]
                 return StoreChange.Kind(rawValue: kind).map {
-                    StoreChange(seq: UInt64(bitPattern: seq), kind: $0, key: row["key"])
+                    StoreChange(seq: UInt64(bitPattern: seq), kind: $0, key: row["key"],
+                                sourceDevice: row["sourceDevice"])
                 }
             }
         }

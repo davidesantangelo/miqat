@@ -16,7 +16,7 @@ extension Engine {
         sink.yield(event)
         switch event {
         case .contactsChanged, .messagesChanged, .groupsChanged: scheduleSyncHint()
-        case .presenceChanged, .reachabilityChanged, .messageReceived: break
+        case .presenceChanged, .reachabilityChanged, .messageReceived, .downloadFailed: break
         }
     }
 
@@ -74,6 +74,10 @@ extension Engine {
         var upTo = cursor
         var truncated = false
         for change in changes {
+            if change.sourceDevice == channel.remoteDeviceKey {
+                upTo = change.seq
+                continue
+            }
             var item: SyncItem?
             switch change.kind {
             case .message:
@@ -104,13 +108,14 @@ extension Engine {
             }
             upTo = change.seq
         }
-        try? await channel.send(Self.encode(.syncBatch(items: items, upTo: upTo,
-                                                        more: truncated || changes.count == Self.syncPageSize)))
+        try? await channel.sendFrame(.syncBatch(items: items, upTo: upTo,
+                                               more: truncated || changes.count == Self.syncPageSize))
     }
 
     /// Applies a sibling's changes. Only real changes are saved, so the two Macs stop echoing.
     func applySync(_ items: [SyncItem], upTo: UInt64, more: Bool, from channel: SecureChannel) async {
         var contactsChanged = false, groupsChanged = false
+        var needsReply = false
         var chats: Set<IdentityKey> = []
         for item in items {
             switch item {
@@ -121,7 +126,20 @@ extension Engine {
                 let existing = try? await store.message(id: incoming.id)
                 let merged = existing.map { $0.merged(with: incoming) } ?? incoming
                 guard merged != existing else { continue }
-                try? await store.save(merged)
+                var shared = merged
+                shared.attachment = shared.attachment?.announced
+                do {
+                    if shared == incoming {
+                        try await store.save(merged, syncedFrom: channel.remoteDeviceKey)
+                    } else {
+                        // A merge that retained local edits still has to reach the sender.
+                        try await store.save(merged)
+                        needsReply = true
+                    }
+                } catch {
+                    // Leave the cursor behind so the next pull can retry this message.
+                    return
+                }
                 if merged.group != nil { groupsChanged = true } else { chats.insert(merged.contact) }
             case .contact(let incoming):
                 guard incoming.id != account?.identity.publicKey else { continue }
@@ -145,8 +163,9 @@ extension Engine {
         }
         try? await store.setSyncCursor(upTo, for: channel.remoteDeviceKey)
         if contactsChanged { emit(.contactsChanged) }
-        if groupsChanged { emit(.groupsChanged) }
-        for chat in chats { emit(.messagesChanged(chat)) }
+        if groupsChanged { sink.yield(.groupsChanged) }
+        for chat in chats { sink.yield(.messagesChanged(chat)) }
+        if needsReply || channels[channel.remoteIdentity] !== channel { scheduleSyncHint() }
         if more { try? await channel.send(Self.encode(.syncRequest(after: upTo))) }
     }
 }

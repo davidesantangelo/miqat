@@ -50,6 +50,8 @@ public protocol MessageStore: Sendable {
     /// The message that carries this attachment.
     func message(withAttachment id: UUID) async throws -> Message?
     func save(_ message: Message) async throws
+    func save(_ message: Message, syncedFrom device: Data) async throws
+    func updateProgress(_ attachment: Attachment, for messageID: UUID) async throws
     func unreadCounts() async throws -> [IdentityKey: Int]
 
     func enqueue(_ item: OutboxItem) async throws
@@ -60,6 +62,20 @@ public protocol MessageStore: Sendable {
     func search(_ query: String) async throws -> [Message]
 }
 
+public extension MessageStore {
+    // Stores without origin tracking may harmlessly echo an update.
+    func save(_ message: Message, syncedFrom device: Data) async throws {
+        try await save(message)
+    }
+
+    func updateProgress(_ attachment: Attachment, for messageID: UUID) async throws {
+        guard var message = try await message(id: messageID), message.attachment?.id == attachment.id,
+              !message.isDeleted else { return }
+        message.attachment = attachment
+        try await save(message)
+    }
+}
+
 /// One entry of the change log: something that was saved, newest last.
 public struct StoreChange: Sendable, Hashable {
     public enum Kind: String, Sendable { case message = "m", contact = "c", group = "g" }
@@ -67,11 +83,14 @@ public struct StoreChange: Sendable, Hashable {
     public let kind: Kind
     /// Message or group UUID string, or the contact's identity key in hex.
     public let key: String
+    /// Only the device that supplied this exact version may skip it.
+    public let sourceDevice: Data?
 
-    public init(seq: UInt64, kind: Kind, key: String) {
+    public init(seq: UInt64, kind: Kind, key: String, sourceDevice: Data? = nil) {
         self.seq = seq
         self.kind = kind
         self.key = key
+        self.sourceDevice = sourceDevice
     }
 
     public static func key(_ id: IdentityKey) -> String {
@@ -140,9 +159,9 @@ public actor InMemoryStore: MessageStore {
     private var nextSeq: UInt64 = 1
     private var cursors: [Data: UInt64] = [:]
 
-    private func log(_ kind: StoreChange.Kind, _ key: String) {
+    private func log(_ kind: StoreChange.Kind, _ key: String, sourceDevice: Data? = nil) {
         changeLog.removeAll { $0.kind == kind && $0.key == key }
-        changeLog.append(StoreChange(seq: nextSeq, kind: kind, key: key))
+        changeLog.append(StoreChange(seq: nextSeq, kind: kind, key: key, sourceDevice: sourceDevice))
         nextSeq += 1
     }
 
@@ -278,6 +297,17 @@ public actor InMemoryStore: MessageStore {
     public func save(_ message: Message) {
         storedMessages[message.id] = message
         log(.message, message.id.uuidString)
+    }
+
+    public func save(_ message: Message, syncedFrom device: Data) async throws {
+        storedMessages[message.id] = message
+        log(.message, message.id.uuidString, sourceDevice: device)
+    }
+
+    public func updateProgress(_ attachment: Attachment, for messageID: UUID) async throws {
+        guard storedMessages[messageID]?.attachment?.id == attachment.id,
+              storedMessages[messageID]?.isDeleted == false else { return }
+        storedMessages[messageID]?.attachment = attachment
     }
 
     public func unreadCounts() -> [IdentityKey: Int] {

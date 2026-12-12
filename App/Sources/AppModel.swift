@@ -63,6 +63,8 @@ final class AppModel {
     var pendingInvite: Invite?
     var inviteError: String?
     var fileError: String?
+    private(set) var activeDownloads: Set<UUID> = []
+    private(set) var waitingDownloads: Set<UUID> = []
     /// Why the last message couldn't be sent; the composer gets its text back.
     var sendError: String?
 
@@ -144,11 +146,13 @@ final class AppModel {
         let chosenPort = port
         let receipts = readReceipts
         let previews = linkPreviews
+        let automaticFiles = downloadsAutomatically
         let postino = actsAsPostino
         Notifier.shared.setUp(model: self)
         Task {
             await engine.setSendsReadReceipts(receipts)
             await engine.setSendsLinkPreviews(previews)
+            await engine.setDownloadsAutomatically(automaticFiles)
             await engine.setActsAsPostino(postino)
             do {
                 try await engine.start(account: account, port: chosenPort)
@@ -168,6 +172,9 @@ final class AppModel {
                 case .messageReceived(let message):
                     notify(message)
                     continue
+                case .downloadFailed(let name):
+                    fileError = "Couldn’t download \(name). Click the file to try again."
+                    scheduleReload()
                 default:
                     scheduleReload()
                 }
@@ -252,6 +259,8 @@ final class AppModel {
         contacts = (try? await engine.contacts()) ?? []
         groups = await engine.groups()
         online = await engine.onlineContacts
+        activeDownloads = await engine.activeDownloads
+        waitingDownloads = await engine.waitingDownloads
         if let selection {
             if isChatVisible {
                 switch selection {
@@ -386,7 +395,15 @@ final class AppModel {
 
     var readReceipts: Bool { !UserDefaults.standard.bool(forKey: "readReceiptsOff") }
 
-    var linkPreviews: Bool { !UserDefaults.standard.bool(forKey: "linkPreviewsOff") }
+    /// Keep explicit choices made in older versions. Unset means no web request.
+    var linkPreviews: Bool { UserDefaults.standard.object(forKey: "linkPreviewsOff") as? Bool == false }
+
+    var downloadsAutomatically: Bool { UserDefaults.standard.bool(forKey: "downloadsAutomatically") }
+
+    func setDownloadsAutomatically(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "downloadsAutomatically")
+        Task { await engine.setDownloadsAutomatically(on) }
+    }
 
     func setLinkPreviews(_ on: Bool) {
         UserDefaults.standard.set(!on, forKey: "linkPreviewsOff")
@@ -409,6 +426,16 @@ final class AppModel {
     // MARK: Attachments
 
     nonisolated func fileURL(for attachment: Attachment) -> URL { engine.fileURL(for: attachment) }
+
+    func download(_ attachment: Attachment) async {
+        do {
+            try await engine.requestDownload(attachment.id)
+            activeDownloads = await engine.activeDownloads
+            waitingDownloads = await engine.waitingDownloads
+        } catch {
+            fileError = "Couldn’t start downloading \(attachment.name)."
+        }
+    }
 
     /// Sends files to the open chat, one message each, with the composer text on the first.
     func send(files: [URL], text: String = "") async {

@@ -228,7 +228,7 @@ struct ChatView: View {
         } message: {
             Text(model.sendError ?? "")
         }
-        .alert("Couldn't send file", isPresented: Binding(get: { model.fileError != nil },
+        .alert("File transfer failed", isPresented: Binding(get: { model.fileError != nil },
                                                           set: { if !$0 { model.fileError = nil } })) {
             Button("OK") { model.fileError = nil }
         } message: {
