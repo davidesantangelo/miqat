@@ -99,7 +99,9 @@ extension Engine {
 
     func holdForContact(_ envelope: SealedEnvelope, from sender: IdentityKey, op: UUID,
                         over channel: SecureChannel) async {
+        // Seven days as promised, plus a day of clock skew: an envelope can't claim the space for longer.
         guard actsAsPostino, envelope.senderIdentity == sender, envelope.expires > .now,
+              envelope.expires < .now.addingTimeInterval(8 * 24 * 3600),
               envelope.ciphertext.count <= SealedEnvelope.maxPayload + 64, envelope.isSignatureValid,
               envelope.recipient.count == 32 else { return }
         let recipient = IdentityKey(rawValue: envelope.recipient)

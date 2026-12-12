@@ -40,8 +40,15 @@ extension Engine {
                                                 withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.copyItem(at: url, to: destination)
+        // The copy is what gets sent: its size, not the one read before copying, goes in the announcement.
+        let copied = UInt64(try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        guard copied <= Attachment.maxSize else {
+            try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
+            throw FileError.tooLarge
+        }
         let hash = try Self.sha256(of: destination)
-        return Attachment(id: draft.id, name: draft.name, size: size, sha256: hash, type: draft.type, received: size)
+        return Attachment(id: draft.id, name: draft.name, size: copied, sha256: hash, type: draft.type,
+                          received: copied)
     }
 
     // MARK: Receiving
@@ -51,6 +58,12 @@ extension Engine {
               peer != account?.identity.publicKey, downloads[attachment.id] == nil,
               let channel = channels[peer] else { return }
         let partial = partURL(for: attachment)
+        // Partial files of earlier versions had a name a real file could have.
+        let legacy = folder(for: attachment).appendingPathComponent("download.part")
+        if !FileManager.default.fileExists(atPath: partial.path),
+           FileManager.default.fileExists(atPath: legacy.path), Self.safeName(attachment.name) != "download.part" {
+            try? FileManager.default.moveItem(at: legacy, to: partial)
+        }
         let size: Int? = try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize
         let onDisk = UInt64(size ?? 0)
         var download = Download(messageID: message.id, peer: peer, attachment: attachment, windowEnd: 0)
@@ -143,8 +156,10 @@ extension Engine {
             return
         }
         let folder = attachmentsDirectory.appendingPathComponent(file.uuidString, isDirectory: true)
+        // The file is the one entry whose name doesn't start with a dot: safeName never makes one,
+        // and the partial download and Finder's files do.
         guard let name = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
-                .first(where: { !$0.hasSuffix(".part") }),
+                .first(where: { !$0.hasPrefix(".") }),
               let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(name))
         else {
             try? await channel.send(Self.encode(.fileUnavailable(file: file)))
@@ -172,8 +187,9 @@ extension Engine {
         attachmentsDirectory.appendingPathComponent(attachment.id.uuidString, isDirectory: true)
     }
 
+    /// Hidden, so it can never be the name of the file itself (see `safeName`).
     nonisolated func partURL(for attachment: Attachment) -> URL {
-        folder(for: attachment).appendingPathComponent("download.part")
+        folder(for: attachment).appendingPathComponent(".download.part")
     }
 
     /// A file name that can't climb out of its folder.

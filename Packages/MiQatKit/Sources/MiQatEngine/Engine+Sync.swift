@@ -67,27 +67,45 @@ extension Engine {
         let chains = changes.contains { $0.kind == .group } ? ((try? await store.groupChains()) ?? [:]) : [:]
         let contacts = changes.contains { $0.kind == .contact } ? ((try? await store.contacts()) ?? []) : []
         let me = account?.identity.publicKey
+        // A batch must fit in one frame: it stops early once the items reach the budget, and the
+        // sibling asks for the rest. An item too large for any frame is skipped rather than stall sync.
+        let budget = Self.maxFramePayload - 1024
+        var size = 0
+        var upTo = cursor
+        var truncated = false
         for change in changes {
+            var item: SyncItem?
             switch change.kind {
             case .message:
                 if let id = UUID(uuidString: change.key), let message = try? await store.message(id: id) {
-                    items.append(.message(message))
+                    item = .message(message)
                 }
             case .contact:
                 if let id = StoreChange.identity(fromKey: change.key), id != me,
                    let contact = contacts.first(where: { $0.id == id }) {
-                    items.append(.contact(contact))
+                    item = .contact(contact)
                 }
             case .group:
                 if let id = UUID(uuidString: change.key), let data = chains[id],
                    let chain = try? JSONDecoder.wire.decode([GroupOperation].self, from: data) {
-                    items.append(.group(chain))
+                    item = .group(chain)
                 }
             }
+            if let item {
+                let itemSize = ((try? JSONEncoder.wire.encode(item))?.count ?? 0) + 1
+                if itemSize <= budget {
+                    if size + itemSize > budget {
+                        truncated = true
+                        break
+                    }
+                    items.append(item)
+                    size += itemSize
+                }
+            }
+            upTo = change.seq
         }
-        let upTo = changes.last?.seq ?? cursor
         try? await channel.send(Self.encode(.syncBatch(items: items, upTo: upTo,
-                                                        more: changes.count == Self.syncPageSize)))
+                                                        more: truncated || changes.count == Self.syncPageSize)))
     }
 
     /// Applies a sibling's changes. Only real changes are saved, so the two Macs stop echoing.

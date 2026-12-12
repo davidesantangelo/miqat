@@ -273,10 +273,14 @@ public actor Engine {
     @discardableResult
     public func send(_ text: String, to contact: IdentityKey, replyTo: UUID? = nil,
                      attachment: Attachment? = nil) async throws -> Message {
+        try Self.checkFits(.message(WireMessage(Message(contact: contact, direction: .outgoing, text: text,
+                                                            lamport: 0, replyTo: replyTo, attachment: attachment))))
         let preview = await linkPreview(for: text)
         let lamport = try await nextLamport()
-        let message = Message(contact: contact, direction: .outgoing, text: text, lamport: lamport,
+        var message = Message(contact: contact, direction: .outgoing, text: text, lamport: lamport,
                               replyTo: replyTo, attachment: attachment, linkPreview: preview)
+        // A preview that would push the frame over the limit is left out.
+        if (try? Self.checkFits(.message(WireMessage(message)))) == nil { message.linkPreview = nil }
         try await store.save(message)
         emit(.messagesChanged(contact))
         if let channel = channels[contact] {
@@ -312,6 +316,7 @@ public actor Engine {
     public func edit(_ messageID: UUID, text: String) async throws {
         guard var message = try await store.message(id: messageID),
               message.direction == .outgoing, !message.isDeleted else { return }
+        try Self.checkFits(.edit(op: UUID(), message: messageID, text: text, editedAt: .now))
         message.text = text
         message.editedAt = .now
         try await store.save(message)
@@ -352,8 +357,12 @@ public actor Engine {
         guard !unread.isEmpty else { return }
         emit(.messagesChanged(contact))
         if sendsReadReceipts {
-            let op = UUID()
-            try await enqueue(.read(op: op, ids: unread), id: op, to: contact)
+            // In frames of at most 500 ids, so a long backlog still fits in one frame each.
+            for start in stride(from: 0, to: unread.count, by: Self.maxIDsPerFrame) {
+                let op = UUID()
+                let ids = Array(unread[start..<min(start + Self.maxIDsPerFrame, unread.count)])
+                try await enqueue(.read(op: op, ids: ids), id: op, to: contact)
+            }
         }
     }
 
@@ -600,6 +609,8 @@ public actor Engine {
         if channels[channel.remoteIdentity] === channel {
             channels[channel.remoteIdentity] = nil
             emit(.presenceChanged(channel.remoteIdentity, online: false))
+            // Whatever was sent but not acked before the drop goes out again once the contact is back.
+            await scheduleRetry(for: channel.remoteIdentity)
         }
     }
 
@@ -610,10 +621,16 @@ public actor Engine {
         guard channel != nil || frame.canTravelByPostino else { return }
         switch frame {
         case .message(let received):
-            guard let wire = received.checked else { return }
+            // Malformed: acked so the sender stops retrying, but dropped.
+            guard var wire = received.checked else {
+                await acknowledge([received.id], to: contact, over: channel)
+                return
+            }
             clock.observe(wire.lamport)
             // A resend of a message we already have keeps its local state (read, reactions).
             if (try? await store.message(id: wire.id)) == nil {
+                wire.attachment = await unusedAttachment(wire.attachment)
+                await showDirectChat(with: contact)
                 let message = Message(id: wire.id, contact: contact, direction: .incoming, text: wire.text,
                                       sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
                                       replyTo: wire.replyTo, isUnread: true,
@@ -631,9 +648,9 @@ public actor Engine {
             let groupMessages = Set(mine.compactMap(\.message))
             try? await store.removeOutbox(ids: mine.map(\.id))
             await markDeliveredIfComplete(groupMessages)
-            await relayAcknowledged(ids)
-            await deliveryAcknowledged(ids)
-            for id in ids {
+            await relayAcknowledged(Array(acked))
+            await deliveryAcknowledged(Array(acked))
+            for id in acked {
                 guard var message = try? await store.message(id: id),
                       message.contact == contact, message.direction == .outgoing,
                       message.status.rank < Message.Status.delivered.rank
@@ -643,7 +660,7 @@ public actor Engine {
             }
 
         case .read(let op, let ids):
-            for id in ids {
+            for id in ids.prefix(1000) {
                 guard var message = try? await store.message(id: id),
                       message.contact == contact, message.direction == .outgoing else { continue }
                 message.status = .read
@@ -788,7 +805,43 @@ extension JSONEncoder {
     static var wire: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
+        // "/" as is, not "\/": code and links stay smaller on the wire.
+        encoder.outputFormatting = .withoutEscapingSlashes
         return encoder
+    }
+}
+
+extension Engine {
+    /// The largest frame a channel can carry: one Noise transport message, minus its tag.
+    static let maxFramePayload = FramedConnection.maxFrame - 16
+    static let maxIDsPerFrame = 500
+
+    /// Throws if the frame could never be sent, so the user hears about it instead of waiting forever.
+    static func checkFits(_ frame: WireFrame) throws {
+        switch frame {
+        case .message(let wire), .groupMessage(_, _, let wire):
+            guard wire.text.utf8.count <= WireMessage.maxText else { throw EngineError.messageTooLong }
+        case .edit(_, _, let text, _):
+            guard text.utf8.count <= WireMessage.maxText else { throw EngineError.messageTooLong }
+        default: break
+        }
+        guard encode(frame).count <= maxFramePayload else { throw EngineError.messageTooLong }
+    }
+
+    /// An attachment announced with the id of a file this Mac already has for another message is dropped:
+    /// files live in a folder named by that id, and a contact must not be able to replace or delete mine.
+    func unusedAttachment(_ attachment: Attachment?) async -> Attachment? {
+        guard let attachment else { return nil }
+        return (try? await store.message(withAttachment: attachment.id)) == nil ? attachment : nil
+    }
+
+    /// Someone I only know from a group wrote to me directly: their chat shows up in the list.
+    func showDirectChat(with contact: IdentityKey) async {
+        guard var known = try? await store.contacts().first(where: { $0.id == contact }), known.isGroupOnly,
+              contact != account?.identity.publicKey else { return }
+        known.isGroupOnly = false
+        try? await store.save(known)
+        emit(.contactsChanged)
     }
 }
 

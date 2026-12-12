@@ -63,6 +63,8 @@ final class AppModel {
     var pendingInvite: Invite?
     var inviteError: String?
     var fileError: String?
+    /// Why the last message couldn't be sent; the composer gets its text back.
+    var sendError: String?
 
     private let accounts: AccountStore
     private let engine: Engine
@@ -324,20 +326,31 @@ final class AppModel {
     }
 
     /// Sends the composer text: a new message, a reply, or an edit of my message.
-    func submit(_ text: String) async {
+    /// Returns false if it couldn't be sent, so the composer keeps the text.
+    @discardableResult
+    func submit(_ text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let selection, !trimmed.isEmpty else { return }
-        if let editing {
-            try? await engine.edit(editing.id, text: trimmed)
-            self.editing = nil
-        } else {
-            switch selection {
-            case .contact(let id): _ = try? await engine.send(trimmed, to: id, replyTo: replyingTo?.id)
-            case .group(let id): _ = try? await engine.send(trimmed, toGroup: id, replyTo: replyingTo?.id)
+        guard let selection, !trimmed.isEmpty else { return true }
+        do {
+            if let editing {
+                try await engine.edit(editing.id, text: trimmed)
+                self.editing = nil
+            } else {
+                switch selection {
+                case .contact(let id): _ = try await engine.send(trimmed, to: id, replyTo: replyingTo?.id)
+                case .group(let id): _ = try await engine.send(trimmed, toGroup: id, replyTo: replyingTo?.id)
+                }
+                replyingTo = nil
             }
-            replyingTo = nil
+        } catch EngineError.messageTooLong {
+            sendError = "This message is too long. Send long text or code as a file instead."
+            return false
+        } catch {
+            sendError = "The message couldn't be sent (\(error.localizedDescription))."
+            return false
         }
         await reload()
+        return true
     }
 
     func toggleReaction(_ emoji: String, on message: Message) async {

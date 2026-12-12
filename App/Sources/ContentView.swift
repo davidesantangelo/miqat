@@ -222,6 +222,12 @@ struct ChatView: View {
             Task { await model.send(files: urls.filter(\.isFileURL)) }
             return true
         }
+        .alert("Couldn't send message", isPresented: Binding(get: { model.sendError != nil },
+                                                             set: { if !$0 { model.sendError = nil } })) {
+            Button("OK") { model.sendError = nil }
+        } message: {
+            Text(model.sendError ?? "")
+        }
         .alert("Couldn't send file", isPresented: Binding(get: { model.fileError != nil },
                                                           set: { if !$0 { model.fileError = nil } })) {
             Button("OK") { model.fileError = nil }
@@ -328,7 +334,10 @@ struct ChatView: View {
     private func send() {
         let text = draft
         draft = ""
-        Task { await model.submit(text) }
+        Task {
+            // Not sent: the text comes back, unless something new was typed meanwhile.
+            if !(await model.submit(text)), draft.isEmpty { draft = text }
+        }
     }
 }
 
