@@ -72,11 +72,17 @@ extension Engine {
         let me = account.identity.publicKey
         guard state.isMember(me) else { throw GroupError.notAMember }
         let others = state.memberIDs.filter { $0 != me }
+        try Self.checkFits(.groupMessage(op: UUID(), group: group, message: WireMessage(
+            Message(contact: me, group: group, direction: .outgoing, text: text, lamport: 0, replyTo: replyTo,
+                    attachment: attachment))))
         let preview = await linkPreview(for: text)
         let lamport = try await nextLamport()
-        let message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: lamport,
+        var message = Message(contact: me, group: group, direction: .outgoing, text: text, lamport: lamport,
                               status: others.isEmpty ? .delivered : .pending, replyTo: replyTo,
                               attachment: attachment, linkPreview: preview)
+        if (try? Self.checkFits(.groupMessage(op: UUID(), group: group, message: WireMessage(message)))) == nil {
+            message.linkPreview = nil
+        }
         try await store.save(message)
         emit(.groupsChanged)
         for member in others {
@@ -143,9 +149,10 @@ extension Engine {
     func receiveGroupMessage(_ wire: WireMessage, in group: UUID, from sender: IdentityKey) async -> Bool {
         guard let state = groupStates[group], state.isMember(sender) else { return false }
         // Malformed: acked so the sender stops retrying, but dropped.
-        guard let wire = wire.checked else { return true }
+        guard var wire = wire.checked else { return true }
         clock.observe(wire.lamport)
         if (try? await store.message(id: wire.id)) == nil {
+            wire.attachment = await unusedAttachment(wire.attachment)
             let message = Message(id: wire.id, contact: sender, group: group, direction: .incoming, text: wire.text,
                                   sentAt: wire.sentAt, lamport: wire.lamport, status: .delivered,
                                   replyTo: wire.replyTo, isUnread: true,
@@ -204,8 +211,10 @@ extension Engine {
     }
 }
 
-public enum EngineError: Error {
+public enum EngineError: Error, Equatable {
     case notStarted
+    /// The text doesn't fit in one frame, even after the link preview is left out.
+    case messageTooLong
 }
 
 extension Engine {

@@ -83,6 +83,21 @@ import Testing
         #expect(service?.controlURL.absoluteString == "http://192.168.1.1:5000/ctl/IPConn")
     }
 
+    @Test func followsOnlyTheRouterThatAnswered() {
+        #expect(UPnP.isRouterURL(URL(string: "http://192.168.1.1:5000/rootDesc.xml")!))
+        #expect(UPnP.isRouterURL(URL(string: "http://10.0.0.1/desc.xml")!))
+        #expect(UPnP.isRouterURL(URL(string: "http://172.20.0.1/desc.xml")!))
+        #expect(!UPnP.isRouterURL(URL(string: "file:///etc/hosts")!))
+        #expect(!UPnP.isRouterURL(URL(string: "http://203.0.113.5/desc.xml")!))
+        #expect(!UPnP.isRouterURL(URL(string: "https://192.168.1.1/desc.xml")!))
+
+        let xml = """
+        <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+          <controlURL>http://203.0.113.5/ctl</controlURL></service>
+        """
+        #expect(UPnP.service(fromDescription: xml, location: URL(string: "http://192.168.1.1:5000/d.xml")!) == nil)
+    }
+
     @Test func soapEnvelopeCarriesArguments() {
         let body = String(decoding: UPnP.soapEnvelope(
             action: "AddPortMapping", serviceType: "urn:schemas-upnp-org:service:WANIPConnection:1",

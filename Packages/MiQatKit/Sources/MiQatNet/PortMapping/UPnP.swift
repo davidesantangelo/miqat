@@ -49,7 +49,9 @@ public enum UPnP {
             guard let type = tag("serviceType", in: block),
                   type.contains("WANIPConnection") || type.contains("WANPPPConnection"),
                   let control = tag("controlURL", in: block),
-                  let url = URL(string: control, relativeTo: location)?.absoluteURL
+                  let url = URL(string: control, relativeTo: location)?.absoluteURL,
+                  // The calls go to the router that answered, never to a host its description names.
+                  url.scheme == "http", url.host == location.host
             else { continue }
             return Service(type: type, controlURL: url)
         }
@@ -94,15 +96,47 @@ public enum UPnP {
                                                           payload: searchRequest(target: target),
                                                           timeout: timeout)) ?? []
             for reply in replies {
-                guard let location = location(fromSSDP: reply),
-                      let fetched = try? await URLSession.shared.data(from: location),
-                      let service = service(fromDescription: String(decoding: fetched.0, as: UTF8.self),
-                                            location: location)
+                guard let location = location(fromSSDP: reply), isRouterURL(location),
+                      let description = await fetch(location),
+                      let service = service(fromDescription: description, location: location)
                 else { continue }
                 return service
             }
         }
         return nil
+    }
+
+    /// Any device on the LAN can answer SSDP: only a plain HTTP address on the local network is followed.
+    static func isRouterURL(_ url: URL) -> Bool {
+        guard url.scheme == "http", let host = url.host else { return false }
+        let parts = host.split(separator: ".").compactMap { UInt8($0) }
+        if parts.count == 4 {
+            switch (parts[0], parts[1]) {
+            case (10, _), (192, 168), (169, 254): return true
+            case (172, 16...31): return true
+            default: return false
+            }
+        }
+        let lower = host.lowercased()
+        return lower.hasPrefix("fe80:") || lower.hasPrefix("fc") || lower.hasPrefix("fd")
+    }
+
+    /// The device description, given up on after 3 seconds or 64 KB.
+    static func fetch(_ url: URL) async -> String? {
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        request.httpMethod = "GET"
+        guard let (bytes, response) = try? await URLSession.shared.bytes(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                guard data.count <= 64 * 1024 else { return nil }
+            }
+        } catch {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func call(_ service: Service, action: String, arguments: [(String, String)]) async throws -> String {
