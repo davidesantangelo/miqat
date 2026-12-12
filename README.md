@@ -73,17 +73,53 @@ Not covered yet: the local database relies on your macOS account and FileVault r
 
 ## Getting started
 
-Requires macOS 15 or later, Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+You need macOS 15 or later and Xcode 16 or later. To chat, you need two Macs, or a friend with a Mac. Each Mac holds one identity.
+
+### 1. Build the app
 
 ```sh
 git clone https://github.com/davidesantangelo/miqat.git
 cd miqat
-brew install xcodegen
+brew install xcodegen    # one time
 xcodegen                 # creates MiQat.xcodeproj from project.yml
 open MiQat.xcodeproj
 ```
 
-Run the tests:
+In Xcode, select the **MiQat** target, open **Signing & Capabilities** and pick your team, or choose **Sign to Run Locally**. Then press **⌘R**.
+
+### 2. Allow the network
+
+On first launch, macOS asks two questions. Answer **Allow** to both:
+
+- **Find devices on your local network?** This lets Bonjour find your contacts on the same Wi-Fi.
+- **Accept incoming network connections?** This lets your contacts reach your Mac.
+
+### 3. Create your identity
+
+1. Click **Create a new identity** and choose the name your contacts will see.
+2. MiQat shows your **24-word recovery key**. Write it down or store it in a password manager. Nobody can send it to you again if you lose it.
+3. Type back the three words it asks for, then click **Finish**.
+
+### 4. Add your first contact
+
+1. On the first Mac, click **+ › Invite someone…**. You get a QR code and a link, valid for 7 days.
+2. Send the link to the second Mac, for example by AirDrop, Messages or email.
+3. On the second Mac, click **+ › Add contact from invite…**, paste the link and click **Continue**. Opening the `miqat://` link directly also works.
+4. Compare the fingerprint shown with the one on the first Mac, then click **Add contact**.
+
+The second Mac connects, and both of you now appear in each other's **Chats** list. Say hi.
+
+### 5. Try the rest
+
+- **Verify the contact.** Click the seal icon in the chat toolbar, compare the safety number with your contact on a call, and mark them as verified.
+- **Rich messages.** Send Markdown, or a code block such as ```` ```swift ````. Right-click a message to reply, react, edit or delete it.
+- **Files.** Drop a file into a chat, or use the attach button.
+- **Offline delivery.** Quit MiQat on one Mac and send it a message. The message is delivered when the app comes back.
+- **A group.** With at least two contacts, use **+ › New group…**.
+- **The same identity on another Mac.** On a third Mac, click **I already have a recovery key** and enter your 24 words.
+- **Reachability.** Open **Settings** to see whether contacts can reach your Mac from outside your network. You can also turn on **Hold messages for my contacts** there to become a postino for your friends.
+
+### Run the tests
 
 ```sh
 cd Packages/MiQatKit
