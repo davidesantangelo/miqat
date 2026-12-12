@@ -3,24 +3,6 @@ import MiQatEngine
 import MiQatCrypto
 import SwiftUI
 
-struct GroupRow: View {
-    let group: GroupState
-    var unread: Int = 0
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Avatar(name: group.name, seed: withUnsafeBytes(of: group.id.uuid) { Data($0) }, size: 26, isGroup: true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(group.name).fontWeight(unread > 0 ? .semibold : .regular).lineLimit(1)
-                Text("\(group.members.count) members").font(.caption2).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            if unread > 0 { UnreadBadge(count: unread) }
-        }
-        .padding(.vertical, 1)
-    }
-}
-
 /// Picks contacts with checkmarks.
 struct ContactPicker: View {
     let contacts: [Contact]

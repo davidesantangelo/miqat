@@ -9,51 +9,10 @@ struct ContentView: View {
     @State private var showingNewGroup = false
 
     var body: some View {
-        @Bindable var model = model
         NavigationSplitView {
-            VStack(spacing: 0) {
-                NewChatButton(invite: { showingInvite = true }, addContact: { showingAddContact = true },
-                              newGroup: { showingNewGroup = true })
-                if model.searchText.isEmpty {
-                    List(selection: $model.selection) {
-                        if !model.groups.isEmpty {
-                            Section {
-                                ForEach(model.groups) { group in
-                                    GroupRow(group: group, unread: model.groupUnread[group.id] ?? 0)
-                                        .tag(ChatID.group(group.id))
-                                }
-                            } header: {
-                                SidebarSectionHeader(title: "Groups")
-                            }
-                        }
-                        Section {
-                            ForEach(model.visibleContacts) { contact in
-                                ContactRow(contact: contact, online: model.online.contains(contact.id),
-                                           unread: model.unread[contact.id] ?? 0)
-                                    .tag(ChatID.contact(contact.id))
-                            }
-                        } header: {
-                            SidebarSectionHeader(title: "Chats")
-                        }
-                    }
-                    .listStyle(.sidebar)
-                    .overlay {
-                        if model.visibleContacts.isEmpty && model.groups.isEmpty {
-                            ContentUnavailableView {
-                                Label("No chats yet", systemImage: "bubble.left.and.bubble.right")
-                            } description: {
-                                Text("Invite someone to start.")
-                            }
-                        }
-                    }
-                } else {
-                    SearchResultsList()
-                }
-                Divider()
-                SidebarFooter()
-            }
-            .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+            ChatSidebar(invite: { showingInvite = true }, addContact: { showingAddContact = true },
+                        newGroup: { showingNewGroup = true })
+                .navigationSplitViewColumnWidth(min: 220, ideal: 270)
         } detail: {
             if let contact = model.selectedContact {
                 ChatView(chat: .contact(contact.id), title: contact.displayName,
@@ -83,70 +42,6 @@ struct ContentView: View {
         guard let me = model.myID, group.isMember(me) else { return "You're no longer a member" }
         let online = group.memberIDs.filter { $0 != me && model.online.contains($0) }.count
         return "\(group.members.count) members, \(online) online"
-    }
-}
-
-struct SearchResultsList: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        List(model.searchResults) { message in
-            Button {
-                model.searchText = ""
-                model.selection = message.group.map(ChatID.group) ?? .contact(message.contact)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(message.group.flatMap { id in model.groups.first { $0.id == id }?.name }
-                             ?? model.contactName(message.contact)).font(.headline)
-                        Spacer()
-                        Text(message.sentAt, format: .dateTime.day().month().hour().minute())
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(message.text).lineLimit(2).foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-        }
-        .overlay {
-            if model.searchResults.isEmpty {
-                ContentUnavailableView.search(text: model.searchText)
-            }
-        }
-    }
-}
-
-struct ContactRow: View {
-    let contact: Contact
-    let online: Bool
-    var unread: Int = 0
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Avatar(name: contact.displayName, seed: contact.id.rawValue, size: 26)
-                .overlay(alignment: .bottomTrailing) {
-                    if online {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 8, height: 8)
-                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-                            .offset(x: 1, y: 1)
-                    }
-                }
-            Text(contact.displayName)
-                .fontWeight(unread > 0 ? .semibold : .regular)
-                .lineLimit(1)
-            if contact.isVerified {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.tint)
-                    .help("Verified")
-            }
-            Spacer(minLength: 4)
-            if unread > 0 { UnreadBadge(count: unread) }
-        }
-        .padding(.vertical, 1)
-        .help(online ? "Connected directly" : "Offline: messages will be sent when you both are online")
     }
 }
 
@@ -188,8 +83,6 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
 
-            Divider()
-            composerBanner
             composer
                 .disabled(!canWrite)
         }
@@ -239,59 +132,62 @@ struct ChatView: View {
 
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// A rounded field that stands out from the chat, grows up to ten lines, with attach and send beside it.
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .bottom, spacing: 8) {
-                Button("Attach file", systemImage: "plus") { showingImporter = true }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(0.07), in: .circle)
-                    .disabled(model.editing != nil)
-                    .help("Attach a file")
-                TextField(model.editing == nil ? "Write a message…" : "Edit message", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .lineLimit(1...10)
-                    .focused($composerFocused)
-                    .onSubmit(send)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 32)
-                    .background(Color(nsColor: .textBackgroundColor), in: .rect(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(composerFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.15),
-                                          lineWidth: composerFocused ? 1.5 : 1)
-                    }
-                    .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
-                Button("Send", systemImage: model.editing == nil ? "arrow.up" : "checkmark", action: send)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.35)),
-                                in: .circle)
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Send (Return)")
-            }
-            if composerFocused {
-                Text("Return to send · Option-Return for a new line")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 54)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let editing = model.editing != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            composerBanner
+            TextField(editing ? "Edit message" : "Write a message", text: $draft,
+                      prompt: Text(editing ? "Edit message" : "Write a message…").foregroundStyle(.secondary),
+                      axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .lineLimit(1...10)
+                .focused($composerFocused)
+                .onSubmit(send)
+                .padding(.horizontal, 7)
+                .padding(.top, editing || model.replyingTo != nil ? 0 : 5)
+                .help("Return to send · Option-Return for a new line")
+
+            HStack(spacing: 8) {
+                Button { showingImporter = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 30, height: 30)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .disabled(editing)
+                .accessibilityLabel("Attach files")
+                .help("Attach files")
+                Spacer()
+                Button(action: send) {
+                    Image(systemName: editing ? "checkmark" : "arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: .textBackgroundColor))
+                        .frame(width: 30, height: 30)
+                        .background(.primary, in: .circle)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel(editing ? "Save changes" : "Send")
+                .help(editing ? "Save changes (Return)" : "Send (Return)")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .background(.bar)
-        .animation(.snappy(duration: 0.15), value: composerFocused)
+        .padding(10)
+        .background {
+            shape.fill(Color(nsColor: .controlBackgroundColor).mix(with: .white, by: 0.06))
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .onTapGesture { composerFocused = true }
+        }
+        .overlay {
+            shape.strokeBorder(.primary.opacity(composerFocused ? 0.32 : 0.14))
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
     }
 
     @ViewBuilder private var composerBanner: some View {
@@ -308,9 +204,9 @@ struct ChatView: View {
 
     private func banner(icon: String, title: String, text: String, cancel: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.tint)
+            Image(systemName: icon).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.caption.bold())
+                Text(title).font(.caption.bold()).lineLimit(1)
                 Text(text).font(.caption).lineLimit(1).foregroundStyle(.secondary)
             }
             Spacer()
@@ -321,7 +217,7 @@ struct ChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(.primary.opacity(0.05), in: .rect(cornerRadius: 11))
     }
 
     @ViewBuilder private func menu(for message: Message) -> some View {
@@ -374,6 +270,7 @@ struct ChatView: View {
     }
 
     private func send() {
+        guard canWrite, canSend else { return }
         let text = draft
         draft = ""
         Task {
