@@ -458,7 +458,8 @@ public actor Engine {
     private func scheduleRetry(for id: IdentityKey) async {
         let pending = (try? await store.pendingMessages(to: id)) ?? []
         let outbox = (try? await store.outbox(for: id)) ?? []
-        let holding = actsAsPostino && !((try? await store.heldRelays(for: id, now: .now)) ?? []).isEmpty
+        let held = actsAsPostino ? ((try? await store.heldRelays(for: id, now: .now)) ?? []) : []
+        let holding = !held.isEmpty
         guard !pending.isEmpty || !outbox.isEmpty || holding else { return }
         await deposit(pending, outbox, for: id)
         let delay = retryDelay[id] ?? .seconds(1)
