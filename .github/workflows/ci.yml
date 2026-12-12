@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # Every branch, so a change is checked before it reaches main.
   push:
-    branches: [main]
   pull_request:
 
 concurrency:

@@ -8,25 +8,16 @@ struct GroupRow: View {
     var unread: Int = 0
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "person.3.fill")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(group.name).fontWeight(unread > 0 ? .semibold : .regular)
-                Text("\(group.members.count) members").font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 9) {
+            Avatar(name: group.name, seed: withUnsafeBytes(of: group.id.uuid) { Data($0) }, size: 26, isGroup: true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(group.name).fontWeight(unread > 0 ? .semibold : .regular).lineLimit(1)
+                Text("\(group.members.count) members").font(.caption2).foregroundStyle(.secondary)
             }
-            Spacer()
-            if unread > 0 {
-                Text("\(unread)")
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(.tint, in: .capsule)
-            }
+            Spacer(minLength: 4)
+            if unread > 0 { UnreadBadge(count: unread) }
         }
+        .padding(.vertical, 1)
     }
 }
 
