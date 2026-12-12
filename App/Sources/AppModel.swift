@@ -175,28 +175,27 @@ final class AppModel {
 
     // MARK: Onboarding
 
-    /// Creates a new identity and returns the 24 recovery words to show once.
-    func createAccount(displayName: String) throws -> [String] {
-        let (created, words) = try accounts.create(displayName: displayName)
+    /// Creates a new identity and returns the recovery key to show once.
+    func createAccount(displayName: String) throws -> String {
+        let (created, key) = try accounts.create(displayName: displayName)
         account = created
-        return words
+        return key
     }
 
-    /// Called once the recovery words have been shown.
+    /// Called once the recovery key has been shown.
     func finishOnboarding() {
         phase = .ready
         startEngine()
     }
 
     func restoreAccount(phrase: String, displayName: String) throws {
-        let words = phrase.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
-        account = try accounts.restore(words: words, displayName: displayName)
+        account = try accounts.restore(recoveryKey: phrase, displayName: displayName)
         phase = .ready
         startEngine()
     }
 
-    func recoveryWords() -> [String] {
-        (try? accounts.recoveryWords()) ?? []
+    func recoveryKey() -> String {
+        (try? accounts.recoveryKey()) ?? ""
     }
 
     // MARK: Invites and contacts
@@ -471,7 +470,10 @@ final class AppModel {
         case InviteError.badSignature, InviteError.badDeviceCertificate: "This invite has been tampered with."
         case InviteError.unsupportedVersion: "This invite comes from a newer version of MiQat."
         case InviteError.malformed: "This doesn't look like a MiQat invite."
-        case MnemonicError.wrongWordCount(let n): "The recovery key has 24 words; you entered \(n)."
+        case RecoveryKeyError.wrongLength(let n): "The recovery key has 64 characters; you entered \(n)."
+        case RecoveryKeyError.invalidCharacter(let c): "“\(c)” can't appear in a recovery key. Check the spelling."
+        case RecoveryKeyError.badChecksum: "This recovery key has a typo. Check it character by character."
+        case MnemonicError.wrongWordCount(let n): "An older recovery key has 24 words; you entered \(n)."
         case MnemonicError.unknownWord(let w): "“\(w)” is not a recovery key word. Check the spelling."
         case MnemonicError.badChecksum: "These words don't form a valid recovery key. Check their order."
         default: error.localizedDescription

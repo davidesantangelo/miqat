@@ -41,29 +41,30 @@ public struct AccountStore: Sendable {
         )
     }
 
-    /// New identity. Returns the 24 words the user must write down.
-    public func create(displayName: String) throws -> (account: LocalAccount, words: [String]) {
+    /// New identity. Returns the 64-character recovery key the user must save.
+    public func create(displayName: String) throws -> (account: LocalAccount, recoveryKey: String) {
         let seed = RecoverySeed.generate()
         let account = try save(seed: seed, displayName: displayName)
-        return (account, Mnemonic.words(for: seed))
+        return (account, RecoveryKey.string(for: seed))
     }
 
-    /// Same identity on a new Mac, with a fresh device key.
-    public func restore(words: [String], displayName: String) throws -> LocalAccount {
-        try save(seed: try Mnemonic.seed(from: words), displayName: displayName)
+    /// Same identity on a new Mac, with a fresh device key. Takes the recovery key, a saved key file's text,
+    /// or the 24 words of earlier versions.
+    public func restore(recoveryKey: String, displayName: String) throws -> LocalAccount {
+        try save(seed: try RecoveryKey.parse(recoveryKey), displayName: displayName)
     }
 
-    /// The recovery words of the stored identity, for "Show recovery key".
-    public func recoveryWords() throws -> [String]? {
+    /// The recovery key of the stored identity, for "Show recovery key".
+    public func recoveryKey() throws -> String? {
         guard let seedBytes = try secrets.read(Key.seed) else { return nil }
-        return Mnemonic.words(for: try RecoverySeed(bytes: seedBytes))
+        return RecoveryKey.string(for: try RecoverySeed(bytes: seedBytes))
     }
 
     public func rename(_ displayName: String) throws {
         try secrets.write(Data(displayName.utf8), account: Key.name)
     }
 
-    /// Removes the identity from this Mac. Without the recovery words it cannot be recovered.
+    /// Removes the identity from this Mac. Without the recovery key it cannot be recovered.
     public func reset() throws {
         try secrets.delete(Key.seed)
         try secrets.delete(Key.device)

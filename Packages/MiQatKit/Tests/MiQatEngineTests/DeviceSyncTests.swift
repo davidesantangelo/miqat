@@ -17,8 +17,8 @@ import Testing
     }
 
     @Test func secondMacCatchesUpAndStaysInStep() async throws {
-        let (alice1, words) = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Alice")
-        let alice2 = try AccountStore(secrets: InMemorySecretStore()).restore(words: words, displayName: "Alice")
+        let (alice1, key) = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Alice")
+        let alice2 = try AccountStore(secrets: InMemorySecretStore()).restore(recoveryKey: key, displayName: "Alice")
         #expect(alice1.identity.publicKey == alice2.identity.publicKey)
         let bob = try AccountStore(secrets: InMemorySecretStore()).create(displayName: "Bob").account
 

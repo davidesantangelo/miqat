@@ -11,7 +11,7 @@ import Testing
         let invite = try Invite.parse(Invite.create(identity: alice, device: DeviceKey(), displayName: "Alice").link)
         let introduction = try #require(invite.contact.introduction)
         #expect(introduction.isValid(for: alice))
-        // Alice's other Mac, restored from the same words, accepts it too.
+        // Alice's other Mac, restored from the same recovery key, accepts it too.
         #expect(introduction.isValid(for: try Identity(seed: seed)))
         #expect(!introduction.isValid(for: try Identity(seed: .generate())))
     }

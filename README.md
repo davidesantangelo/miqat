@@ -43,12 +43,12 @@ With a membership, the image opens on any Mac without warnings:
 
 Start with two Macs on the same network, each running MiQat.
 
-1. On each Mac, choose **Create a new identity**, enter a display name and save the 24 recovery words. Click **I've saved them** to open the chat list. You can view the words again in **Settings › Identity › Show recovery key**.
+1. On each Mac, choose **Create a new identity** and enter a display name. MiQat shows your recovery key, a single 64-character string. Click **Copy** or **Save to File…** to keep it, then **Continue**. You can see the key again in **Settings › Identity › Show recovery key**.
 2. On the first Mac, choose **+ › Invite someone…** and share the link with your contact. It contains connection details and expires after seven days.
 3. On the second Mac, open the link or paste it into **+ › Add contact from invite…**. Compare the displayed fingerprint with the one on the first Mac through a channel you trust, then click **Add contact**.
 4. Open the conversation in **Chats** and send a message. A clock beside it means delivery is pending. A checkmark means the recipient's Mac acknowledged it.
 
-To add a second Mac of your **own**, choose **I already have a recovery key** and enter your 24 words. This restores your identity and creates a device key for that Mac. Contacts, messages and group membership sync when your Macs connect. Recovering chat history requires a Mac that still holds a copy.
+To add a second Mac of your **own**, choose **I already have a recovery key** and paste the key or click **Open File…** to load the file you saved. The 24 words from earlier versions still work. This restores your identity and creates a device key for that Mac. Contacts, messages and group membership sync when your Macs connect. Recovering chat history requires a Mac that still holds a copy.
 
 ## Messaging
 
@@ -77,7 +77,7 @@ flowchart LR
 
 ## Identity and local storage
 
-- The recovery words derive the Ed25519 identity that signs each Mac's X25519 device key. The recovery seed and this Mac's device key are stored in the local Keychain.
+- The recovery key encodes a 256-bit seed and a 64-bit checksum in Crockford Base32, so a mistyped character is caught. The seed derives the Ed25519 identity that signs each Mac's X25519 device key. A saved key file is readable only by your user account. The recovery seed and this Mac's device key are stored in the local Keychain.
 - Direct sessions use `Noise_IK_25519_ChaChaPoly_SHA256`. In a chat, use **Verify** to compare the contact's safety number with the fingerprint in their Settings.
 - A postino envelope is sealed with HPKE to a signed device prekey when one is available, with the recipient's device key as a fallback. Groups keep a signed membership history and deliver messages to members over individual channels.
 - The app stores `miqat.sqlite` and the `Attachments/` directory under `Application Support/MiQat` in its sandbox container. SQLite holds message text and the full-text search index. At-rest protection relies on macOS account permissions and disk encryption.

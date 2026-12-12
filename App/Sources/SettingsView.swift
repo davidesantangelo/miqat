@@ -4,7 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var readReceipts = true
-    @State private var showWords = false
+    @State private var showKey = false
     @State private var notifications = true
     @State private var linkPreviews = true
     @State private var postino = false
@@ -41,9 +41,11 @@ struct SettingsView: View {
                             .textSelection(.enabled)
                     }
                 }
-                Button(showWords ? "Hide recovery key" : "Show recovery key") { showWords.toggle() }
-                if showWords {
-                    RecoveryWordsGrid(words: model.recoveryWords())
+                Button(showKey ? "Hide recovery key" : "Show recovery key") { showKey.toggle() }
+                if showKey {
+                    let key = model.recoveryKey()
+                    RecoveryKeyBox(key: key)
+                    RecoveryKeyActions(key: key)
                 }
             }
         }
