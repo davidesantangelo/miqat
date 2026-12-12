@@ -12,6 +12,7 @@ struct MiQatApp: App {
                 .environment(model)
                 .onOpenURL { model.handle(url: $0) }
                 .frame(minWidth: 720, minHeight: 480)
+                .onAppear { Profile.markDockIcon() }
         }
         .windowToolbarStyle(.unified)
 

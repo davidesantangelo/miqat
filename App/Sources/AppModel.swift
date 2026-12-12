@@ -73,7 +73,7 @@ final class AppModel {
 
     /// The Keychain is read once, into memory: at most one macOS permission prompt per launch.
     nonisolated static func keychain() -> SecretStore {
-        BundledSecretStore(items: KeychainSecretStore(service: "com.miqat.MiQat"),
+        BundledSecretStore(items: KeychainSecretStore(service: Profile.keychainService),
                            legacyAccounts: AccountStore.secretAccounts)
     }
 
@@ -117,13 +117,13 @@ final class AppModel {
     private static var supportFolder: URL? {
         try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                      appropriateFor: nil, create: true)
-            .appendingPathComponent("MiQat", isDirectory: true)
+            .appendingPathComponent(Profile.folderName, isDirectory: true)
     }
 
     private static func makeStore() throws -> MessageStore {
         let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                  appropriateFor: nil, create: true)
-            .appendingPathComponent("MiQat", isDirectory: true)
+            .appendingPathComponent(Profile.folderName, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try SQLiteStore(path: folder.appendingPathComponent("miqat.sqlite").path)
     }
@@ -137,7 +137,7 @@ final class AppModel {
         guard let account, !engineStarted else { return }
         engineStarted = true
         let engine = self.engine
-        let defaults = UserDefaults.standard
+        let defaults = Profile.defaults
         var port = UInt16(truncatingIfNeeded: defaults.integer(forKey: Self.portKey))
         if !MiQatNet.portRange.contains(port) {
             port = UInt16.random(in: MiQatNet.portRange)
@@ -388,40 +388,40 @@ final class AppModel {
     }
 
     func setReadReceipts(_ on: Bool) {
-        UserDefaults.standard.set(!on, forKey: "readReceiptsOff")
+        Profile.defaults.set(!on, forKey: "readReceiptsOff")
         let engine = self.engine
         Task { await engine.setSendsReadReceipts(on) }
     }
 
-    var readReceipts: Bool { !UserDefaults.standard.bool(forKey: "readReceiptsOff") }
+    var readReceipts: Bool { !Profile.defaults.bool(forKey: "readReceiptsOff") }
 
     /// Keep explicit choices made in older versions. Unset means no web request.
-    var linkPreviews: Bool { UserDefaults.standard.object(forKey: "linkPreviewsOff") as? Bool == false }
+    var linkPreviews: Bool { Profile.defaults.object(forKey: "linkPreviewsOff") as? Bool == false }
 
-    var downloadsAutomatically: Bool { UserDefaults.standard.bool(forKey: "downloadsAutomatically") }
+    var downloadsAutomatically: Bool { Profile.defaults.bool(forKey: "downloadsAutomatically") }
 
     func setDownloadsAutomatically(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: "downloadsAutomatically")
+        Profile.defaults.set(on, forKey: "downloadsAutomatically")
         Task { await engine.setDownloadsAutomatically(on) }
     }
 
     func setLinkPreviews(_ on: Bool) {
-        UserDefaults.standard.set(!on, forKey: "linkPreviewsOff")
+        Profile.defaults.set(!on, forKey: "linkPreviewsOff")
         let engine = self.engine
         Task { await engine.setSendsLinkPreviews(on) }
     }
 
-    var actsAsPostino: Bool { UserDefaults.standard.bool(forKey: "actsAsPostino") }
+    var actsAsPostino: Bool { Profile.defaults.bool(forKey: "actsAsPostino") }
 
     func setActsAsPostino(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: "actsAsPostino")
+        Profile.defaults.set(on, forKey: "actsAsPostino")
         let engine = self.engine
         Task { await engine.setActsAsPostino(on) }
     }
 
-    var notificationsOn: Bool { !UserDefaults.standard.bool(forKey: "notificationsOff") }
+    var notificationsOn: Bool { !Profile.defaults.bool(forKey: "notificationsOff") }
 
-    func setNotifications(_ on: Bool) { UserDefaults.standard.set(!on, forKey: "notificationsOff") }
+    func setNotifications(_ on: Bool) { Profile.defaults.set(!on, forKey: "notificationsOff") }
 
     // MARK: Attachments
 
