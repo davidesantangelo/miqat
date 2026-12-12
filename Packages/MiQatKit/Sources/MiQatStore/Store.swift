@@ -6,8 +6,11 @@ public protocol MessageStore: Sendable {
     func contacts() async throws -> [Contact]
     func save(_ contact: Contact) async throws
 
+    /// Largest Lamport timestamp in any chat, or zero before the first message.
+    func maxLamport() async throws -> UInt64
     func messages(with contact: IdentityKey) async throws -> [Message]
     /// The newest `limit` messages older than `before` (or the newest overall), oldest first.
+    /// A negative limit returns all matches.
     func messages(with contact: IdentityKey, limit: Int, before: Message?) async throws -> [Message]
     /// Outgoing messages not yet acknowledged, oldest first.
     func pendingMessages(to contact: IdentityKey) async throws -> [Message]
@@ -123,6 +126,10 @@ enum SearchQuery {
     }
 }
 
+private extension Message {
+    var historyKey: (UInt64, Date, String) { (lamport, sentAt, id.uuidString) }
+}
+
 /// In-memory store for previews and tests.
 public actor InMemoryStore: MessageStore {
     private var storedContacts: [Contact] = []
@@ -192,17 +199,17 @@ public actor InMemoryStore: MessageStore {
         log(.contact, StoreChange.key(contact.id))
     }
 
+    public func maxLamport() -> UInt64 {
+        storedMessages.values.lazy.map(\.lamport).max() ?? 0
+    }
+
     public func messages(with contact: IdentityKey) -> [Message] {
-        storedMessages.values.filter { $0.contact == contact && $0.group == nil }
-            .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
+        messages(with: contact, limit: .max, before: nil)
     }
 
     public func messages(with contact: IdentityKey, limit: Int, before: Message?) -> [Message] {
-        var all = messages(with: contact)
-        if let before {
-            all = all.filter { ($0.lamport, $0.sentAt) < (before.lamport, before.sentAt) }
-        }
-        return Array(all.suffix(limit))
+        page(storedMessages.values.filter { $0.contact == contact && $0.group == nil },
+             limit: limit, before: before)
     }
 
     public func pendingMessages(to contact: IdentityKey) -> [Message] {
@@ -221,12 +228,17 @@ public actor InMemoryStore: MessageStore {
     }
 
     public func messages(inGroup group: UUID, limit: Int, before: Message?) -> [Message] {
-        var all = storedMessages.values.filter { $0.group == group }
-            .sorted { ($0.lamport, $0.sentAt) < ($1.lamport, $1.sentAt) }
+        page(storedMessages.values.filter { $0.group == group }, limit: limit, before: before)
+    }
+
+    private func page(_ messages: [Message], limit: Int, before: Message?) -> [Message] {
+        var candidates = messages
         if let before {
-            all = all.filter { ($0.lamport, $0.sentAt) < (before.lamport, before.sentAt) }
+            let cursor = before.historyKey
+            candidates.removeAll { $0.historyKey >= cursor }
         }
-        return Array(all.suffix(limit))
+        candidates.sort { $0.historyKey < $1.historyKey }
+        return limit < 0 ? candidates : Array(candidates.suffix(limit))
     }
 
     public func markAllRead(inGroup group: UUID) -> [UUID] {
