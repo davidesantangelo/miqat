@@ -22,3 +22,5 @@ jobs:
         run: swift test
       - name: Build app (same script as `make`)
         run: make build
+      - name: Package disk image (same script as `make dmg`)
+        run: make dmg
