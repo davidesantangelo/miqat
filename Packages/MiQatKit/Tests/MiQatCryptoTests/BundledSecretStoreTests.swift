@@ -6,15 +6,15 @@ import Testing
     @Test func readsTheBackingStoreOncePerLaunch() throws {
         let items = InMemorySecretStore()
         let first = AccountStore(secrets: BundledSecretStore(items: items))
-        let (created, words) = try first.create(displayName: "Davide")
+        let (created, key) = try first.create(displayName: "Davide")
         #expect(items.accounts == [BundledSecretStore.bundleAccount])
 
         let before = items.reads
         let secrets = BundledSecretStore(items: items)
         let second = AccountStore(secrets: secrets)
         let loaded = try #require(try second.load())
-        #expect(try second.recoveryWords() == words)
-        #expect(try second.recoveryWords() == words)
+        #expect(try second.recoveryKey() == key)
+        #expect(try second.recoveryKey() == key)
         #expect(items.reads - before == 1)
         #expect(loaded.identity.publicKey == created.identity.publicKey)
         #expect(loaded.displayName == "Davide")
@@ -22,13 +22,13 @@ import Testing
 
     @Test func movesOneItemPerSecretIntoOneItem() throws {
         let items = InMemorySecretStore()
-        let (old, words) = try AccountStore(secrets: items).create(displayName: "Davide")
+        let (old, key) = try AccountStore(secrets: items).create(displayName: "Davide")
         #expect(items.accounts == Set(AccountStore.secretAccounts))
 
         let store = AccountStore(secrets: BundledSecretStore(items: items, legacyAccounts: AccountStore.secretAccounts))
         let loaded = try #require(try store.load())
         #expect(loaded.identity.publicKey == old.identity.publicKey)
-        #expect(try store.recoveryWords() == words)
+        #expect(try store.recoveryKey() == key)
         #expect(items.accounts == [BundledSecretStore.bundleAccount])
 
         // A fresh launch finds the single item.

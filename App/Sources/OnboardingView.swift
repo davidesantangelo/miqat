@@ -7,7 +7,7 @@ struct OnboardingView: View {
     enum Step: Equatable {
         case welcome
         case name
-        case words([String])
+        case key(String)
         case restore
     }
 
@@ -20,7 +20,7 @@ struct OnboardingView: View {
             switch step {
             case .welcome: welcome
             case .name: nameStep
-            case .words(let words): wordsStep(words)
+            case .key(let key): keyStep(key)
             case .restore: RestoreView(back: { step = .welcome })
             }
             if let error {
@@ -69,19 +69,18 @@ struct OnboardingView: View {
         }
     }
 
-    private func wordsStep(_ words: [String]) -> some View {
+    private func keyStep(_ key: String) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Your recovery key").font(.title2.bold())
-            Text("These 24 words **are** your identity. Write them down or keep them in a password manager. You need them to use MiQat on another Mac, and nobody can send them to you again if you lose them.")
+            Text("This key **is** your identity. Save it to a file or keep it in a password manager. You need it to use MiQat on another Mac, and nobody can send it to you again if you lose it.")
                 .foregroundStyle(.secondary)
-            RecoveryWordsGrid(words: words)
+            RecoveryKeyBox(key: key)
+            RecoveryKeyActions(key: key)
             HStack {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    SensitivePasteboard.copy(words.joined(separator: " "))
-                }
                 Spacer()
-                Button("I've saved them") { model.finishOnboarding() }
-                .buttonStyle(.borderedProminent)
+                Button("Continue") { model.finishOnboarding() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
         }
     }
@@ -90,32 +89,11 @@ struct OnboardingView: View {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         do {
-            step = .words(try model.createAccount(displayName: trimmed))
+            step = .key(try model.createAccount(displayName: trimmed))
             error = nil
         } catch {
             self.error = AppModel.describe(error)
         }
-    }
-}
-
-struct RecoveryWordsGrid: View {
-    let words: [String]
-
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), spacing: 10) {
-            ForEach(Array(words.enumerated()), id: \.offset) { index, word in
-                HStack(spacing: 6) {
-                    Text("\(index + 1)").foregroundStyle(.tertiary).monospacedDigit()
-                        .frame(width: 20, alignment: .trailing)
-                    Text(word).fontDesign(.monospaced)
-                }
-            }
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-        .textSelection(.enabled)
-        // Screenshots, screen recordings and screen sharing show the window without the words.
-        .background(HiddenFromCapture())
     }
 }
 
@@ -130,14 +108,25 @@ struct RestoreView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Use your identity on this Mac").font(.title2.bold())
-            Text("Enter your 24-word recovery key. Your contacts will recognize you; this Mac gets its own device key.")
+            Text("Paste your recovery key or open the file you saved. Your contacts will recognize you; this Mac gets its own device key.")
                 .foregroundStyle(.secondary)
-            TextEditor(text: $phrase)
-                .font(.body.monospaced())
-                .frame(height: 110)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+            HStack(alignment: .top) {
+                TextField("Recovery key", text: $phrase, axis: .vertical)
+                    .font(.body.monospaced())
+                    .lineLimit(1...4)
+                    .textFieldStyle(.roundedBorder)
+                    .background(HiddenFromCapture())
+                Button("Open File…", systemImage: "doc") {
+                    do {
+                        if let key = try RecoveryKeyFile.open() {
+                            phrase = key
+                            error = nil
+                        }
+                    } catch {
+                        self.error = "This file doesn't contain a MiQat recovery key."
+                    }
+                }
+            }
             TextField("Name for this Mac's contacts", text: $name)
                 .textFieldStyle(.roundedBorder)
             if let error {

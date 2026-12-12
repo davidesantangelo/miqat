@@ -7,23 +7,23 @@ import Testing
         let store = AccountStore(secrets: InMemorySecretStore())
         #expect(try store.load() == nil)
 
-        let (account, words) = try store.create(displayName: "Davide")
-        #expect(words.count == 24)
+        let (account, key) = try store.create(displayName: "Davide")
+        #expect(key.count == RecoveryKey.length)
 
         let loaded = try #require(try store.load())
         #expect(loaded.identity.publicKey == account.identity.publicKey)
         #expect(loaded.device.agreementKey.publicKey.rawRepresentation
                 == account.device.agreementKey.publicKey.rawRepresentation)
         #expect(loaded.displayName == "Davide")
-        #expect(try store.recoveryWords() == words)
+        #expect(try store.recoveryKey() == key)
     }
 
     @Test func restoreOnAnotherMacKeepsIdentityWithNewDevice() throws {
         let first = AccountStore(secrets: InMemorySecretStore())
-        let (original, words) = try first.create(displayName: "Davide")
+        let (original, key) = try first.create(displayName: "Davide")
 
         let second = AccountStore(secrets: InMemorySecretStore())
-        let restored = try second.restore(words: words, displayName: "Davide (MacBook)")
+        let restored = try second.restore(recoveryKey: key, displayName: "Davide (MacBook)")
 
         #expect(restored.identity.publicKey == original.identity.publicKey)
         #expect(restored.device.agreementKey.publicKey.rawRepresentation
