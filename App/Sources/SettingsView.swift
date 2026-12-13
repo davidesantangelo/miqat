@@ -1,13 +1,26 @@
 import MiQatNet
 import SwiftUI
 
-/// Shows the engine's last network observations without initiating any new connections.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Binding var appearance: AppAppearance
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Network diagnostics").font(.title2.weight(.semibold))
+            HStack {
+                Text("Appearance").font(.headline)
+                Spacer()
+                Picker("Appearance", selection: $appearance) {
+                    Text("System").tag(AppAppearance.system)
+                    Text("Light").tag(AppAppearance.light)
+                    Text("Dark").tag(AppAppearance.dark)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 214)
+            }
+            Divider()
+            Text("Network diagnostics").font(.headline)
             if let result = model.reachability {
                 HStack(spacing: 7) {
                     Circle().fill(result.reachableFromInternet ? Color.green : .orange)
@@ -21,7 +34,6 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Divider()
             VStack(spacing: 12) {
                 row("Listening port", model.listeningPort.map(String.init) ?? "—")
                 if let result = model.reachability {

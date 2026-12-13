@@ -131,7 +131,7 @@ private struct ChatMenu: View {
                 Button("Group info…", systemImage: "info.circle") { sheet = .groupInfo(group.id) }
             }
             Button("My identity…", systemImage: "person.crop.circle") { sheet = .identity }
-            SettingsLink { Label("Network diagnostics…", systemImage: "network") }
+            SettingsLink { Label("Settings…", systemImage: "slider.horizontal.3") }
         } label: {
             HStack(spacing: 6) {
                 if compact {

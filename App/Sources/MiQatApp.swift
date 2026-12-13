@@ -2,9 +2,14 @@ import MiQatCore
 import MiQatEngine
 import SwiftUI
 
+enum AppAppearance: String {
+    case system, light, dark
+}
+
 @main
 struct MiQatApp: App {
     @State private var model = AppModel()
+    @AppStorage("appearance", store: Profile.defaults) private var appearance: AppAppearance = .system
 
     var body: some Scene {
         WindowGroup {
@@ -16,9 +21,16 @@ struct MiQatApp: App {
         }
         .defaultSize(width: 740, height: 540)
         .windowToolbarStyle(.unified)
+        .onChange(of: appearance, initial: true) {
+            NSApp.appearance = switch appearance {
+            case .system: nil
+            case .light: NSAppearance(named: .aqua)
+            case .dark: NSAppearance(named: .darkAqua)
+            }
+        }
 
         Settings {
-            SettingsView()
+            SettingsView(appearance: $appearance)
                 .environment(model)
         }
 

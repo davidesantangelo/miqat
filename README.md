@@ -69,16 +69,17 @@ To add a second Mac of your **own**, choose **I already have a recovery key** an
 
 ## Messaging
 
-Click a contact’s initials in the toolbar to switch chats. Hover over the initials to see the full name. Click **…** for more chats or **+** to invite someone. Your name opens the menu for conversations, identity and network diagnostics. In narrow windows, the profile icon replaces your name.
+Click a contact’s initials in the toolbar to switch chats. Hover over the initials to see the full name. Click **…** for more chats or **+** to invite someone. Your name opens the menu for conversations, identity and settings. In narrow windows, the profile icon replaces your name.
 
 | Feature | How to use it |
 | --- | --- |
 | Direct and group chats | Choose **New chat › New group…** to start a group of up to 50 people. Mention a member with `@name`. |
 | Messages | Press Return to send or Option-Return for a new line. Right-click to copy, reply, edit or delete. |
-| Code | Put three backticks and a language name above your code and three backticks below it. Use the copy button to copy just the code. |
+| Code | Type three backticks to start live highlighting. Optionally type a language name such as `swift` and press Return. Inside the block, Return adds a line. Press ⌘Return or click the arrow to send. The block closes automatically when sent, or you can type three more backticks to finish it yourself. |
 | Files | Drop a file into the chat or click **+** inside the message box. Click **Download** on a received file to fetch it. Files up to 100 MiB transfer in resumable chunks and are checked against a SHA-256 digest. |
 | Search | Press ⌘F to find a contact, group or message. Press Return to open the first match or Esc to dismiss. |
-| Diagnostics | Choose **Network diagnostics** or press ⌘, to see the listening port, router mapping and IPv6 availability. |
+| Appearance | Open **Settings** (⌘,) and choose **System**, **Light** or **Dark**. Each profile remembers its choice. **System** follows macOS by default. |
+| Diagnostics | Open **Settings** to see the listening port, router mapping and IPv6 availability. |
 
 ## How delivery works
 
@@ -91,7 +92,7 @@ flowchart LR
 
 **Data usage.** By default, MiQat receives only a file’s details until you click **Download**. A requested transfer resumes when the sender reconnects. After restarting MiQat, click the file again to continue from the partial copy. MiQat keeps previous choices for automatic downloads, notifications and read receipts. The app displays links as plain text and does not fetch web previews.
 
-**Direct delivery.** Bonjour discovers nearby peers. Across networks, MiQat advertises IPv6 addresses and asks the router for an IPv4 port mapping using PCP, NAT-PMP or UPnP. Contacts exchange signed address records when they connect. Open **Network diagnostics** to see what the router reported.
+**Direct delivery.** Bonjour discovers nearby peers. Across networks, MiQat advertises IPv6 addresses and asks the router for an IPv4 port mapping using PCP, NAT-PMP or UPnP. Contacts exchange signed address records when they connect. Open **Settings** and check **Network diagnostics** to see what the router reported.
 
 **Wire format.** Updated Macs advertise compact frames inside the Noise handshake. They exchange plain messages, file chunks and receipts in binary, group acknowledgements in short batches, and compress eligible large frames independently when that saves bytes. Older Macs still receive JSON. Stored outbox entries and sealed envelopes use the original format.
 

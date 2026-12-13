@@ -114,7 +114,7 @@ public enum CodeHighlighter {
             let c = chars[i]
             if lang.lineComments.contains(where: { starts($0, at: i) }) {
                 var j = i
-                while j < chars.count, chars[j] != "\n" { j += 1 }
+                while j < chars.count, !chars[j].isNewline { j += 1 }
                 emit(.comment, i..<j); i = j
             } else if let block = lang.blockComment, starts(block.open, at: i) {
                 var j = i + block.open.count
@@ -123,13 +123,14 @@ public enum CodeHighlighter {
                 emit(.comment, i..<j); i = j
             } else if lang.stringDelimiters.contains(c) {
                 var j = i + 1
-                while j < chars.count, chars[j] != c, chars[j] != "\n" || c == "`" {
+                while j < chars.count, chars[j] != c, !chars[j].isNewline || c == "`" {
                     j += chars[j] == "\\" ? 2 : 1
                 }
                 j = min(chars.count, j + 1)
                 emit(.string, i..<j); i = j
             } else if c.isNumber, i == 0 || !(chars[i - 1].isLetter || chars[i - 1] == "_") {
-                var j = i
+                // A Unicode number need not be a hexadecimal digit. Always consume it.
+                var j = i + 1
                 while j < chars.count, chars[j].isHexDigit || chars[j] == "." || chars[j] == "_"
                     || chars[j] == "x" { j += 1 }
                 emit(.number, i..<j); i = j

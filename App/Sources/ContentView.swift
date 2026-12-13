@@ -26,7 +26,7 @@ struct ContentView: View {
                     .controlSize(.large)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle("MiQat")
+                .navigationTitle("")
             }
         }
         .id(model.selection)
@@ -60,7 +60,7 @@ struct ChatView: View {
     let subtitle: String
     @State private var showingImporter = false
     @State private var draft = ""
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,7 +103,7 @@ struct ChatView: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, model.selection == chat, canWrite else { return }
-            let caption = draft
+            let caption = MessageMarkup.preparedForSending(draft)
             draft = ""
             Task { await model.send(files: urls, to: chat, text: caption) }
         }
@@ -127,13 +127,29 @@ struct ChatView: View {
         }
     }
 
-    private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != "```"
+    }
 
     private var composer: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let editing = model.editing != nil
+        let placeholder = editing ? "Edit message" : "Message"
         return VStack(spacing: 6) {
             composerBanner
+            if let fence = MessageMarkup.fences(in: draft).last, !fence.isClosed {
+                HStack {
+                    Label(fence.language ?? "Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.caption.monospaced()).lineLimit(1)
+                    Spacer()
+                    Text(editing ? "⌘↩ Save" : "⌘↩ Send").font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                Divider()
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 Button { showingImporter = true } label: {
                     Image(systemName: "plus")
@@ -146,28 +162,31 @@ struct ChatView: View {
                 .accessibilityLabel("Attach files")
                 .help("Attach files")
 
-                TextField(editing ? "Edit message" : "Message", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .lineLimit(1...10)
-                    .focused($composerFocused)
-                    .onSubmit(send)
+                MessageEditor(text: $draft, focused: $composerFocused, placeholder: placeholder, send: send)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .leading) {
+                        if draft.isEmpty {
+                            Text(placeholder).font(.system(size: 14)).foregroundStyle(.tertiary)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .padding(.vertical, 7)
                     .frame(minHeight: 32)
-                    .help("Return to send · Option-Return for a new line")
+                    .help("Return to send · Option-Return for a new line · ⌘Return to send code")
 
                 Button(action: send) {
                     Image(systemName: editing ? "checkmark" : "arrow.up")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color(nsColor: .textBackgroundColor))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 28, height: 28)
                         .background(.primary, in: .circle)
+                        .frame(width: 32, height: 32)
                         .contentShape(.circle)
                 }
                 .disabled(!canSend)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel(editing ? "Save changes" : "Send")
-                .help(editing ? "Save changes (Return)" : "Send (Return)")
+                .help(editing ? "Save changes (⌘Return)" : "Send (⌘Return)")
             }
             .buttonStyle(.plain)
         }
@@ -268,7 +287,9 @@ struct ChatView: View {
         draft = ""
         Task {
             // Not sent: the text comes back, unless something new was typed meanwhile.
-            if !(await model.submit(text, to: chat)), draft.isEmpty { draft = text }
+            if !(await model.submit(MessageMarkup.preparedForSending(text), to: chat)), draft.isEmpty {
+                draft = text
+            }
         }
     }
 }
@@ -422,14 +443,16 @@ struct CodeBlockView: View {
         var result = AttributedString()
         for segment in RenderCache.highlight(code, language: language) {
             var part = AttributedString(segment.text)
-            part.foregroundColor = color(for: segment.kind)
+            part.foregroundColor = segment.kind.color(in: colorScheme)
             result += part
         }
         return result
     }
+}
 
-    private func color(for kind: CodeHighlighter.Kind) -> Color {
-        switch kind {
+extension CodeHighlighter.Kind {
+    func color(in colorScheme: ColorScheme) -> Color {
+        switch self {
         case .plain: .primary
         case .keyword: colorScheme == .dark ? Color(red: 0.96, green: 0.57, blue: 0.76) : .purple
         case .string: colorScheme == .dark ? .orange : Color(red: 0.64, green: 0.22, blue: 0.06)
