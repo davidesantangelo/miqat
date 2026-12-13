@@ -28,11 +28,15 @@ struct ChatToolbar: ToolbarContent {
     let compact: Bool
 
     var body: some ToolbarContent {
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             items.sharedBackgroundVisibility(.hidden)
         } else {
             items
         }
+        #else
+        items
+        #endif
     }
 
     @ToolbarContentBuilder private var items: some ToolbarContent {
