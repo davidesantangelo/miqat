@@ -4,6 +4,24 @@
 
 MiQat is a native macOS messenger. Each Mac keeps its own identity and chat history and can connect directly to another Mac over a local network or the internet. You add people through an invite link or QR code. Messages are encrypted end to end, and delivery works without a central server.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/code-dark.png">
+    <img src="docs/screenshots/code-light.png" alt="A MiQat chat with a highlighted Swift code block" width="820">
+  </picture>
+</p>
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/group-light.png" alt="A MiQat group chat with a file and a reply, in light mode"></td>
+    <td><img src="docs/screenshots/group-dark.png" alt="The same group chat in dark mode"></td>
+  </tr>
+  <tr>
+    <td align="center">Group chats with files, replies and mentions</td>
+    <td align="center">Light and dark appearance</td>
+  </tr>
+</table>
+
 ## Build and run
 
 You need macOS 15 or later and the full Xcode installation. Use Xcode 16.3 or later to build with GRDB 7.12.1. Open Xcode once to finish setup. If `xcode-select -p` points to `CommandLineTools`, select Xcode in **Xcode › Settings › Locations › Command Line Tools**.
@@ -116,6 +134,7 @@ flowchart LR
 | `make two` | Build and open the app twice, as two separate people, to try a chat on one Mac. |
 | `make test` | Run all Swift package tests, including peer-to-peer delivery over loopback. |
 | `make dmg` | Build a universal Release app and package it as a disk image in `build/`. |
+| `make screenshots` | Open the app with sample chats and save the README images in `docs/screenshots/`. |
 | `make clean` | Remove `build/` and the generated `MiQat.xcodeproj`. |
 
 To work in Xcode, run `xcodegen generate`, open `MiQat.xcodeproj`, select the **MiQat** scheme and choose **Sign to Run Locally** in the target's signing settings. Edit [project.yml](project.yml) for changes that must survive regeneration.

@@ -3,8 +3,9 @@
 # make two    open MiQat twice, as two separate people
 # make test   run the package tests
 # make dmg    build a disk image to share
+# make screenshots  capture the README screenshots from the app's demo mode
 # make clean  remove the build folder and the generated project
-.PHONY: run build two test dmg clean
+.PHONY: run build two test dmg screenshots clean
 
 run:
 	@scripts/run.sh run
@@ -20,6 +21,9 @@ test:
 
 dmg:
 	@scripts/run.sh dmg
+
+screenshots:
+	@scripts/screenshots.sh
 
 clean:
 	@scripts/run.sh clean

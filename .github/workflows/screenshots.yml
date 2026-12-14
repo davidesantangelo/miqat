@@ -1,0 +1,19 @@
+name: Screenshots
+
+# Captures the README screenshots from the app's demo mode on a clean macOS runner (Actions › Screenshots ›
+# Run workflow). Download the "screenshots" artifact and copy the images into docs/screenshots/.
+on:
+  workflow_dispatch:
+
+jobs:
+  screenshots:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture
+        timeout-minutes: 30
+        run: scripts/screenshots.sh build/screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: build/screenshots

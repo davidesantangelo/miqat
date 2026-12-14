@@ -90,6 +90,16 @@ final class AppModel {
     }
 
     init(secrets: SecretStore = AppModel.keychain()) {
+        #if DEBUG
+        if Demo.isOn {
+            accounts = AccountStore(secrets: InMemorySecretStore())
+            let store = InMemoryStore()
+            engine = Engine(store: store, attachmentsDirectory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("MiQat-Demo", isDirectory: true))
+            Task { await startDemo(store: store) }
+            return
+        }
+        #endif
         accounts = AccountStore(secrets: secrets)
         let store: MessageStore
         var storeError: Error?
@@ -192,6 +202,26 @@ final class AppModel {
         }
     }
 
+    #if DEBUG
+    /// Contacts shown as online in demo mode, where nobody really connects.
+    private var demoOnline: Set<IdentityKey> = []
+
+    /// Sample chats for screenshots: a fresh in-memory identity, contacts, a group and messages.
+    private func startDemo(store: MessageStore) async {
+        guard let created = try? accounts.create(displayName: Demo.myName).account else { return }
+        account = created
+        engineStarted = true
+        _ = try? await engine.start(account: created, port: nil, bonjour: false, portMapping: false)
+        let seeded = await Demo.seed(store: store, engine: engine, me: created)
+        demoOnline = seeded.online
+        selection = seeded.selection
+        phase = .ready
+        await reload()
+        try? await Task.sleep(for: .milliseconds(300))
+        Demo.arrangeWindow()
+    }
+    #endif
+
     // MARK: Onboarding
 
     /// Creates a new identity and returns the recovery key to show once.
@@ -269,6 +299,9 @@ final class AppModel {
         contacts = (try? await engine.contacts()) ?? []
         groups = await engine.groups()
         online = await engine.onlineContacts
+        #if DEBUG
+        online.formUnion(demoOnline)
+        #endif
         activeDownloads = await engine.activeDownloads
         waitingDownloads = await engine.waitingDownloads
         if let selection {
