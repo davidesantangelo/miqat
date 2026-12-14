@@ -41,8 +41,9 @@ struct ChatToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             ChatMenu(sheet: $sheet, compact: compact)
         }
-        ForEach(others.prefix(limit)) { contact in
-            ToolbarItem(placement: .primaryAction) {
+        // A ForEach of toolbar items needs macOS 26, so the shortcuts share one group.
+        ToolbarItemGroup(placement: .primaryAction) {
+            ForEach(others.prefix(limit)) { contact in
                 shortcut(for: contact).buttonStyle(.plain)
             }
         }

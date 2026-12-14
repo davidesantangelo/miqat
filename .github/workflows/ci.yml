@@ -11,11 +11,14 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-15
+    # The app uses macOS 26 SDK APIs (behind #available checks), so it needs Xcode 26.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Swift version
-        run: swift --version
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
       - name: Test MiQatKit
         working-directory: Packages/MiQatKit
         timeout-minutes: 15
